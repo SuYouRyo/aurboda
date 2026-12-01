@@ -10,6 +10,7 @@ import type { ArticleMentionDeps } from './services/article-mentions.ts'
 
 import { unhandledErrorAudit } from './api/audit-body.ts'
 import { accountSignupDeps, isValidUsername, registerAuthRoutes } from './api/auth-routes.ts'
+import { registerStage2Routes } from './api/stage2-routes.ts'
 import { gateFederation } from './api/federation-gate.ts'
 import { createAdminMiddleware, createAuditLogMiddleware, createAuthMiddleware } from './api/middleware.ts'
 import { registerOAuthRoutes } from './api/oauth-routes.ts'
@@ -1124,6 +1125,8 @@ const main = async () => {
     userExists: (username) => userExists(userDb, username),
   })
 
+
+
   // Lazy retro-enrichment (#996): entries ingested before structured enrichment
   // shipped (or whose ingest-time enrichment failed transiently) get one more
   // attempt when the timeline is read. The `attempt` variant throws on transient
@@ -1840,6 +1843,8 @@ const main = async () => {
     unauthorized,
     userExists: (username) => userExists(userDb, username),
   })
+
+  registerStage2Routes({ auth, authMiddleware, centralDb, httpd, unauthorized })
 
   mountSyncRouter({
     httpd,
