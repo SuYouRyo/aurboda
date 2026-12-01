@@ -84,6 +84,25 @@ import {
   type UserUsageApi,
 } from './central-user-usage.ts'
 import { createWebPushKeysApi, type WebPushKeysApi } from './central-web-push.ts'
+import {
+  createDeviceApi,
+  CREATE_DEVICE_GRANTS_TABLE,
+  CREATE_DEVICES_INDEXES,
+  CREATE_DEVICES_TABLE,
+  type DeviceApi,
+} from './devices.ts'
+import {
+  createInvitationKeyApi,
+  CREATE_INVITATION_KEYS_INDEXES,
+  CREATE_INVITATION_KEYS_TABLE,
+  type InvitationKeyApi,
+} from './invitation-keys.ts'
+import {
+  createRefreshTokenApi,
+  CREATE_REFRESH_TOKENS_INDEXES,
+  CREATE_REFRESH_TOKENS_TABLE,
+  type RefreshTokenApi,
+} from './refresh-token.ts'
 
 export type SignupMode = 'open' | 'invite_only' | 'closed'
 
@@ -193,6 +212,9 @@ export interface CentralDb
     FederationDeliveryFailuresApi,
     OidcApi,
     PublicTagsApi,
+    InvitationKeyApi,
+    RefreshTokenApi,
+    DeviceApi,
     RelaysApi,
     SharedNutrientRecommendationsApi,
     UserAccountsApi,
@@ -549,6 +571,16 @@ export const createCentralDb = (deps: CentralDbDeps): CentralDb => {
       await client.query(CREATE_IMPORT_JOBS_TABLE)
       for (const stmt of CREATE_IMPORT_JOBS_INDEXES) await client.query(stmt)
 
+      await client.query(CREATE_DEVICES_TABLE)
+      await client.query(CREATE_DEVICE_GRANTS_TABLE)
+      for (const stmt of CREATE_DEVICES_INDEXES) await client.query(stmt)
+
+      await client.query(CREATE_INVITATION_KEYS_TABLE)
+      for (const stmt of CREATE_INVITATION_KEYS_INDEXES) await client.query(stmt)
+
+      await client.query(CREATE_REFRESH_TOKENS_TABLE)
+      for (const stmt of CREATE_REFRESH_TOKENS_INDEXES) await client.query(stmt)
+
       await client.query(CREATE_USER_ACCOUNTS_TABLE)
       for (const stmt of ALTER_USER_ACCOUNTS_PLAN_COLUMNS) await client.query(stmt)
       for (const stmt of ALTER_USER_ACCOUNTS_PROFILE_COLUMNS) await client.query(stmt)
@@ -589,6 +621,9 @@ export const createCentralDb = (deps: CentralDbDeps): CentralDb => {
       return (seeded.rowCount ?? 0) > 0
     },
 
+    ...createDeviceApi(getClient),
+    ...createInvitationKeyApi(getClient, deps.withTransaction),
+    ...createRefreshTokenApi(getClient, deps.withTransaction),
     ...createAccountEmailTokensApi(getClient, deps.withTransaction),
     ...createSharedFoodItemsApi(getClient),
     ...createCentralImportJobsApi(getClient),
