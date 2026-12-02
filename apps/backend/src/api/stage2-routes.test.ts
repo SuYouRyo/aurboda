@@ -96,7 +96,10 @@ const makeDb = () => {
   }
 }
 
-const buildApp = (db: ReturnType<typeof makeDb>) => {
+const buildApp = (
+  db: ReturnType<typeof makeDb>,
+  insertLocation?: (user: string, location: unknown) => Promise<void>,
+) => {
   const auth = createAuth(SECRET)
   const authMiddleware: RequestHandler = (req, _res, next) => {
     const header = req.headers.authorization
@@ -118,6 +121,7 @@ const buildApp = (db: ReturnType<typeof makeDb>) => {
     // Only the members stage2-routes touches are used here.
     centralDb: db as never,
     httpd: app,
+    insertLocation: insertLocation as never,
     unauthorized: Object.assign(new Error('unauthorized'), { status: 401 }),
   })
   app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -271,5 +275,101 @@ describe('Stage 2 routes', () => {
     const res = await supertest(app).post('/auth/logout-all').set('Authorization', `Bearer ${bearer}`).send({})
     expect(res.status).toBe(200)
     expect(res.body.revoked).toBe(2)
+  })
+})
+
+describe('POST /ownTracks/bearer (Bearer location write)', () => {
+  const body = { lat: 31.2304, lon: 121.4737, tst: 1_800_000_000 }
+
+  test('refuses without a token (401)', async () => {
+    const calls: unknown[] = []
+    const { app } = buildApp(makeDb(), async (_u, l) => {
+      calls.push(l)
+    })
+    const res = await supertest(app).post('/ownTracks/bearer').send(body)
+    expect(res.status).toBe(401)
+    expect(calls).toHaveLength(0)
+  })
+
+  test('accepts a valid token and writes for the token owner (200)', async () => {
+    const db = makeDb()
+    const calls: { user: string; location: any }[] = []
+    const { app, auth } = buildApp(db, async (user, location) => {
+      calls.push({ location, user })
+    })
+    const token = auth.createToken('alice')
+
+    const res = await supertest(app)
+      .post('/ownTracks/bearer')
+      .set('Authorization', `Bearer ${token}`)
+      .send(body)
+
+    expect(res.status).toBe(200)
+    expect(calls).toHaveLength(1)
+    // Identity comes from the token, never from the body.
+    expect(calls[0].user).toBe('alice')
+    expect(calls[0].location.lat).toBe(31.2304)
+    expect(calls[0].location.lon).toBe(121.4737)
+    expect(calls[0].location.source).toBe('owntracks')
+    // tst is Unix seconds; the write gets a Date.
+    expect(calls[0].location.time).toBeInstanceOf(Date)
+    expect(calls[0].location.time.getTime()).toBe(1_800_000_000_000)
+  })
+
+  test('rejects an out-of-range latitude (400)', async () => {
+    const calls: unknown[] = []
+    const { app, auth } = buildApp(makeDb(), async (_u, l) => {
+      calls.push(l)
+    })
+    const res = await supertest(app)
+      .post('/ownTracks/bearer')
+      .set('Authorization', `Bearer ${auth.createToken('alice')}`)
+      .send({ ...body, lat: 95 })
+    expect(res.status).toBe(400)
+    expect(calls).toHaveLength(0)
+  })
+
+  test('rejects a non-positive timestamp (400)', async () => {
+    const calls: unknown[] = []
+    const { app, auth } = buildApp(makeDb(), async (_u, l) => {
+      calls.push(l)
+    })
+    const res = await supertest(app)
+      .post('/ownTracks/bearer')
+      .set('Authorization', `Bearer ${auth.createToken('alice')}`)
+      .send({ ...body, tst: 0 })
+    expect(res.status).toBe(400)
+    expect(calls).toHaveLength(0)
+  })
+
+  test('a repeated (source, time) is handed to the same writer, which is idempotent by unique key', async () => {
+    const db = makeDb()
+    const seen: string[] = []
+    const { app, auth } = buildApp(db, async (_u, l: any) => {
+      seen.push(`${l.source}|${l.time.toISOString()}`)
+    })
+    const token = auth.createToken('alice')
+    const send = () =>
+      supertest(app).post('/ownTracks/bearer').set('Authorization', `Bearer ${token}`).send(body)
+
+    const first = await send()
+    const second = await send()
+
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    // The route performs no dedupe of its own: both reach the writer, and the
+    // table's (source, time) unique constraint + ON CONFLICT DO NOTHING makes
+    // the second a no-op. Asserting the key is identical is what protects that.
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toBe(seen[1])
+  })
+
+  test('answers 503 when no writer is configured', async () => {
+    const { app, auth } = buildApp(makeDb())
+    const res = await supertest(app)
+      .post('/ownTracks/bearer')
+      .set('Authorization', `Bearer ${auth.createToken('alice')}`)
+      .send(body)
+    expect(res.status).toBe(503)
   })
 })
