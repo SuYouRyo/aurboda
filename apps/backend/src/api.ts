@@ -1844,7 +1844,7 @@ const main = async () => {
     userExists: (username) => userExists(userDb, username),
   })
 
-  registerStage2Routes({ auth, authMiddleware, centralDb, httpd, unauthorized })
+  registerStage2Routes({ auth, authMiddleware, centralDb, httpd, insertLocation, unauthorized })
 
   mountSyncRouter({
     httpd,

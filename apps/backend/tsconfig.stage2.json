@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/services/refresh-token.ts",
+    "src/services/devices.ts",
+    "src/services/invitation-keys.ts",
+    "src/services/invitation-enforcement.ts",
+    "src/services/access-token-policy.ts",
+    "src/api/stage2-routes.ts"
+  ]
+}

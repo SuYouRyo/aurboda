@@ -55,6 +55,22 @@ export interface Stage2Deps {
   authMiddleware: AnyMiddleware
   centralDb: Stage2CentralDb
   unauthorized: Error
+  /**
+   * Bearer-authenticated location write. Injected so this router stays testable
+   * without a database; production passes db/locations.ts#insertLocation.
+   */
+  insertLocation?: (user: string, location: Stage2LocationInput) => Promise<void>
+}
+
+/** The fields the Bearer location write accepts. Mirrors the OwnTracks body. */
+export interface Stage2LocationInput {
+  lat: number
+  lon: number
+  time: Date
+  accuracy?: number
+  altitude?: number
+  velocity?: number
+  source: 'owntracks'
 }
 
 const badRequest = (message: string) => Object.assign(new Error(message), { status: 400 })
@@ -65,6 +81,7 @@ export const registerStage2Routes = ({
   authMiddleware,
   centralDb,
   unauthorized,
+  insertLocation,
 }: Stage2Deps): void => {
   const router: TypedRouter = typedRouter()
 
@@ -191,6 +208,85 @@ export const registerStage2Routes = ({
   router.get<Record<string, never>, Record<string, unknown>>('/devices/domains', authMiddleware, (_req, res) => {
     res.json({ domains: DEVICE_DOMAINS, success: true })
   })
+
+
+  /**
+   * Bearer-authenticated location write for the 拾序 client.
+   *
+   * Why a separate path from POST /ownTracks: that endpoint authenticates with
+   * HTTP Basic carrying the PostgreSQL role password, which the client would
+   * have to persist in clear text. This route uses the same stateless Bearer
+   * token as every other authenticated call, so no database password ever
+   * reaches the device.
+   *
+   * Idempotency is the table's existing (source, time) unique constraint with
+   * ON CONFLICT DO NOTHING (db/locations.ts). This route adds no dedupe of its
+   * own, so a retry cannot create a second row and cannot diverge from the
+   * OwnTracks path.
+   */
+  router.post<Record<string, never>, Record<string, unknown>>(
+    '/ownTracks/bearer',
+    authMiddleware,
+    async (req, res, next) => {
+      if (!insertLocation) {
+        next(Object.assign(new Error('location write is not configured'), { status: 503 }))
+        return
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const { lat, lon, tst, acc, alt, vel } = body
+
+      if (typeof lat !== 'number' || !Number.isFinite(lat) || lat < -90 || lat > 90) {
+        next(badRequest('lat must be a number in [-90, 90]'))
+        return
+      }
+      if (typeof lon !== 'number' || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+        next(badRequest('lon must be a number in [-180, 180]'))
+        return
+      }
+      if (typeof tst !== 'number' || !Number.isFinite(tst) || tst <= 0) {
+        next(badRequest('tst must be a positive Unix timestamp in seconds'))
+        return
+      }
+
+      const optionalNumber = (v: unknown, field: string): number | undefined => {
+        if (v === undefined || v === null) return undefined
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          throw badRequest(field + ' must be a finite number')
+        }
+        return v
+      }
+
+      let accuracy: number | undefined
+      let altitude: number | undefined
+      let velocity: number | undefined
+      try {
+        accuracy = optionalNumber(acc, 'acc')
+        altitude = optionalNumber(alt, 'alt')
+        velocity = optionalNumber(vel, 'vel')
+      } catch (err) {
+        next(err)
+        return
+      }
+
+      try {
+        await insertLocation(req.user!, {
+          accuracy,
+          altitude,
+          lat,
+          lon,
+          source: 'owntracks',
+          time: new Date(tst * 1000),
+          velocity,
+        })
+        // Matches the OwnTracks endpoint exactly: a bare empty array, no row id.
+        // The client resolves its own record by (source, time), the unique key.
+        res.end('[]')
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
 
   httpd.use(router as unknown as Express)
 }
