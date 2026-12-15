@@ -639,6 +639,10 @@ export const createSyncRouter = (deps: SyncRouterDeps, authMiddleware: AnyMiddle
       const user = req.user!
       const { events, device_name, is_mobile } = req.body
       const deviceName = device_name ?? ''
+      // T1.3-b：应用使用域走这条专用路由（不是通用 /sync/:recordType），
+      // 对账口径与 /ownTracks/bearer、/sync/:recordType 保持一致。
+      const reqId = resolveReqId(req)
+      const recvAt = Date.now()
 
       try {
         const { changed, ...result } = await deps.processActivityWatchEvents(
@@ -648,6 +652,14 @@ export const createSyncRouter = (deps: SyncRouterDeps, authMiddleware: AnyMiddle
           is_mobile,
         )
         if (result.status !== 'success') {
+          logSyncObs({
+            reqId,
+            recvAt,
+            user,
+            recordType: 'activitywatch',
+            received: events.length,
+            result: 'error',
+          })
           return res
             .status(500)
             .json({ error: result.error ?? 'ActivityWatch import failed', success: false })
@@ -666,8 +678,24 @@ export const createSyncRouter = (deps: SyncRouterDeps, authMiddleware: AnyMiddle
           const end = maxOf(windows.map((w) => w.end))!
           deps.onActivitySynced?.(user, '*', new Date(start), new Date(end))
         }
+        logSyncObs({
+          reqId,
+          recvAt,
+          user,
+          recordType: 'activitywatch',
+          received: events.length,
+          result: 'ok',
+        })
         res.json({ result, success: true })
       } catch (error) {
+        logSyncObs({
+          reqId,
+          recvAt,
+          user,
+          recordType: 'activitywatch',
+          received: events.length,
+          result: 'error',
+        })
         const message = error instanceof Error ? error.message : 'Unknown error'
         res.status(500).json({ error: message, success: false })
       }
