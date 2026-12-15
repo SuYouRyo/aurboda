@@ -557,6 +557,29 @@ describe('sync router', () => {
       expect(mockDeps.processActivityWatchEvents).toHaveBeenCalledWith('testuser', events, 'pixel-8', true)
     })
 
+    test('T1.3-b: logs sync_obs with the client X-Request-Id', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      try {
+        const app = createTestApp()
+        const reqId = '550e8400-e29b-41d4-a716-446655440001'
+        const events = [{ app: 'com.example.app', duration: 60, timestamp: '2024-01-15T10:00:00Z' }]
+        const response = await request(app)
+          .post('/sync/activitywatch')
+          .set('X-Request-Id', reqId)
+          .send({ device_name: 'pixel-8', events, is_mobile: true })
+
+        expect(response.status).toBe(200)
+        const obs = logSpy.mock.calls.map((c) => String(c[0])).filter((s) => s.includes('sync_obs'))
+        expect(obs).toHaveLength(1)
+        expect(obs[0]).toContain(`"reqId":"${reqId}"`)
+        expect(obs[0]).toContain('"recordType":"activitywatch"')
+        expect(obs[0]).toContain('"received":1')
+        expect(obs[0]).toContain('"result":"ok"')
+      } finally {
+        logSpy.mockRestore()
+      }
+    })
+
     test('POST /sync/activitywatch defaults device_name to empty string', async () => {
       const app = createTestApp()
       const events = [{ app: 'vim', duration: 300, timestamp: '2024-01-15T10:00:00Z' }]
