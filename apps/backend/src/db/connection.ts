@@ -6,6 +6,7 @@ import { createTableStatements, schemaFingerprint, tableCreationOrder } from '..
 import { normalizeStructuredActivity } from '../services/activitypub/quant-wire.ts'
 import { rekeyStoredItemIcons } from './item-icons-migration.ts'
 import { createRolePool, type Queryable, type UserDb, withTransaction } from './pool.ts'
+import { resolveUserPoolMax } from './pool-size.ts'
 import { repairGarminSleepStages } from './repair-garmin-sleep-stages.ts'
 import { repairGarminSleepTimes } from './repair-garmin-sleep-times.ts'
 import { preparedPassword, scramSha256Verifier } from './scram.ts'
@@ -32,7 +33,9 @@ const CONNECT_TIMEOUT_MS = 10_000
  * connecting and to waiting for a free slot, hence longer than a bare connect.
  * Idle pools drain to zero, so only active users hold connections.
  */
-const USER_POOL_MAX = 5
+// 可用 AURBODA_USER_POOL_MAX 覆盖：集群 max_connections 只有 30 时，
+// 每用户 5 连接会把集群占满（2026-12-15 实测），隔离/小机器应设小。
+const USER_POOL_MAX = resolveUserPoolMax(process.env.AURBODA_USER_POOL_MAX)
 const POOL_IDLE_TIMEOUT_MS = 30_000
 const POOL_CONNECTION_TIMEOUT_MS = 30_000
 
