@@ -1323,4 +1323,58 @@ describe('sync router', () => {
       expect(mockDeps.getOutboundSyncHistory).toHaveBeenCalledWith('testuser', 500)
     })
   })
+
+  // T1.3-b：健康/应用使用上传的 sync_obs 可观测口径（与 /ownTracks/bearer 对齐）
+  describe('T1.3-b sync_obs for health connect uploads', () => {
+    const stepsBody = {
+      data: [
+        {
+          count: 1234,
+          endTime: '2024-01-15T10:00:00Z',
+          startTime: '2024-01-15T09:00:00Z',
+        },
+      ],
+    }
+
+    test('uses the client X-Request-Id so both ends share one id', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      try {
+        const app = createTestApp()
+        const reqId = '550e8400-e29b-41d4-a716-446655440000'
+        const response = await request(app)
+          .post('/sync/StepsRecord')
+          .set('X-Request-Id', reqId)
+          .send(stepsBody)
+
+        expect(response.status).toBe(200)
+        const obs = logSpy.mock.calls.map((c) => String(c[0])).filter((s) => s.includes('sync_obs'))
+        expect(obs).toHaveLength(1)
+        expect(obs[0]).toContain(`"reqId":"${reqId}"`)
+        expect(obs[0]).toContain('"recordType":"StepsRecord"')
+        expect(obs[0]).toContain('"received":1')
+        expect(obs[0]).toContain('"result":"ok"')
+      } finally {
+        logSpy.mockRestore()
+      }
+    })
+
+    test('falls back to a server-side id when the client header is not a uuid', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      try {
+        const app = createTestApp()
+        const response = await request(app)
+          .post('/sync/StepsRecord')
+          .set('X-Request-Id', 'not-a-uuid')
+          .send(stepsBody)
+
+        expect(response.status).toBe(200)
+        const obs = logSpy.mock.calls.map((c) => String(c[0])).filter((s) => s.includes('sync_obs'))
+        expect(obs).toHaveLength(1)
+        expect(obs[0]).not.toContain('not-a-uuid')
+        expect(obs[0]).toContain('"recordType":"StepsRecord"')
+      } finally {
+        logSpy.mockRestore()
+      }
+    })
+  })
 })

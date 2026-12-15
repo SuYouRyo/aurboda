@@ -1,3 +1,4 @@
+import { logSyncObs, resolveReqId } from './sync-obs.ts'
 import type { ParamsDictionary } from 'express-serve-static-core'
 
 import {
@@ -1048,7 +1049,18 @@ export const createSyncRouter = (deps: SyncRouterDeps, authMiddleware: AnyMiddle
       const records = Array.isArray(data) ? data : [data]
       const user = req.user!
 
-      const { arrivals, rejected } = (await deps.processHealthConnectBatch(user, recordType, records)) ?? {
+      // T1.3-b 可观测补齐：健康/应用使用两域上传都走这条通用路由，
+      // 与 /ownTracks/bearer 复用同一个 tag 与字段口径，便于两端对账。
+      const reqId = resolveReqId(req)
+      const recvAt = Date.now()
+      let batch: Awaited<ReturnType<typeof deps.processHealthConnectBatch>>
+      try {
+        batch = await deps.processHealthConnectBatch(user, recordType, records)
+      } catch (err) {
+        logSyncObs({ reqId, recvAt, user, recordType, received: records.length, result: 'error' })
+        throw err
+      }
+      const { arrivals, rejected } = batch ?? {
         arrivals: [],
         rejected: [],
       }
@@ -1087,6 +1099,7 @@ export const createSyncRouter = (deps: SyncRouterDeps, authMiddleware: AnyMiddle
         }
       }
 
+      logSyncObs({ reqId, recvAt, user, recordType, received: records.length, result: 'ok' })
       res.json({ success: true })
     },
   )
