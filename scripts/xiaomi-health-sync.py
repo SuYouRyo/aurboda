@@ -3,21 +3,26 @@
 
 Invoked on demand by the authenticated `/health/xiaomi/sync` route when the
 user opens the app / taps sync. It:
-  1. runs the configured mi-fitness MCP CLI incremental sync (cached in SQLite),
-  2. reads the server-side mi-fitness SQLite cache for the recent window,
+  1. asks the local mi-fitness API bridge to sync the bound Xiaomi account's
+     cloud data into the shared mi-fitness SQLite cache (using the bound user's
+     X-API-Key, so data is isolated per Xiaomi account),
+  2. reads that user's rows from the mi-fitness SQLite cache for the recent
+     window,
   3. imports daily activity metrics, daily point metrics (heart rate, resting
      heart rate, SpO2, stress) and sleep sessions into the Aurboda backend for
-     the requesting user (Bearer token comes from env, never argv).
+     the requesting Aevia user (Bearer token comes from env, never argv).
 
 No background process or scheduler is started here. One invocation = one
 foreground sync.
 
 Env:
-  AURBODA_TOKEN   (required) Bearer token of the requesting Aevia user
-  AURBODA_URL     default http://127.0.0.1:3900
-  XIAOMI_SYNC_DAYS default 7 (1..30)
-  MI_FITNESS_DB   default /root/.local/share/mi-fitness-mcp/mi_fitness.db
-  MI_FITNESS_CLI  default /root/mi-fitness-mcp-cn/.venv/bin/mi-fitness-mcp
+  AURBODA_TOKEN         (required) Bearer token of the requesting Aevia user
+  AURBODA_URL           default http://127.0.0.1:3900
+  MI_FITNESS_API_KEY    (required) mi-fitness API key bound to the Xiaomi account
+  MI_FITNESS_USER_ID    (required) Xiaomi user id bound to that key
+  MI_FITNESS_BRIDGE_URL default http://127.0.0.1:8321
+  XIAOMI_SYNC_DAYS      default 7 (1..30)
+  MI_FITNESS_DB         default /root/.local/share/mi-fitness-mcp/mi_fitness.db
 """
 from __future__ import annotations
 
@@ -27,7 +32,6 @@ import fcntl
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -36,9 +40,10 @@ from zoneinfo import ZoneInfo
 BASE = os.environ.get("AURBODA_URL", "http://127.0.0.1:3900").rstrip("/")
 TOKEN = os.environ.get("AURBODA_TOKEN", "").strip()
 DB_PATH = os.environ.get("MI_FITNESS_DB", "/root/.local/share/mi-fitness-mcp/mi_fitness.db")
-CLI = os.environ.get("MI_FITNESS_CLI", "/root/mi-fitness-mcp-cn/.venv/bin/mi-fitness-mcp")
+BRIDGE_URL = os.environ.get("MI_FITNESS_BRIDGE_URL", "http://127.0.0.1:8321").rstrip("/")
+MI_API_KEY = os.environ.get("MI_FITNESS_API_KEY", "").strip()
+MI_USER_ID = os.environ.get("MI_FITNESS_USER_ID", "").strip()
 LOCK_PATH = os.environ.get("XIAOMI_SYNC_LOCK", "/tmp/aevia-xiaomi-health-sync.lock")
-LAST_PATH = os.environ.get("XIAOMI_SYNC_LAST", "/tmp/aevia-xiaomi-health-last.json")
 TZ = ZoneInfo("Asia/Shanghai")
 
 
@@ -48,14 +53,12 @@ def fail(message: str, **extra) -> None:
     sys.exit(1)
 
 
-def http_json(method: str, path: str, body: dict | None = None, timeout: int = 30):
+def http_json(method: str, path: str, body: dict | None = None, timeout: int = 30, headers: dict | None = None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(
-        BASE + path,
-        data=data,
-        method=method,
-        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
-    )
+    h = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
@@ -69,26 +72,36 @@ def http_json(method: str, path: str, body: dict | None = None, timeout: int = 3
         return err.code, parsed
 
 
-def run_cli_sync(start_date: dt.date, end_date: dt.date) -> str:
-    if not os.path.exists(CLI):
-        fail(f"mi-fitness CLI not found at {CLI}")
-    cmd = [CLI, "sync", "--start-date", start_date.isoformat(), "--end-date", end_date.isoformat()]
+def bridge_sync(start_date: dt.date, end_date: dt.date) -> str:
+    """Sync the bound Xiaomi account via the local mi-fitness API bridge."""
+    body = {
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "background": False,
+    }
+    req = urllib.request.Request(
+        BRIDGE_URL + "/api/sync",
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"X-API-Key": MI_API_KEY, "Content-Type": "application/json"},
+    )
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
-    except subprocess.TimeoutExpired:
-        fail("mi-fitness cloud sync timed out")
-    if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
-        fail("mi-fitness cloud sync failed", detail=" | ".join(tail)[:400])
-    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-    return lines[-1] if lines else "ok"
-
-
-def avg(values):
-    vals = [v for v in values if v is not None]
-    if not vals:
-        return None
-    return sum(vals) / len(vals)
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            parsed = json.loads(raw) if raw else {}
+            if isinstance(parsed, dict) and parsed.get("status") == "error":
+                fail("mi-fitness cloud sync failed", detail=str(parsed.get("error", ""))[:300])
+            return "ok"
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(raw).get("detail", raw)
+        except Exception:
+            detail = raw
+        fail(f"mi-fitness cloud sync failed ({err.code})", detail=str(detail)[:300])
+    except urllib.error.URLError as err:
+        fail("mi-fitness bridge unreachable", detail=str(err)[:200])
+    return "ok"
 
 
 def iso_with_tz(value: str) -> dt.datetime:
@@ -96,6 +109,10 @@ def iso_with_tz(value: str) -> dt.datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=TZ)
     return parsed.astimezone(TZ)
+
+
+def utc_z(value: dt.datetime) -> str:
+    return value.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def build_sleep_payload(row) -> dict | None:
@@ -125,14 +142,10 @@ def build_sleep_payload(row) -> dict | None:
             seg_end = min(end, cursor + dt.timedelta(minutes=float(minutes)))
             if seg_end <= cursor:
                 continue
-            stages.append({
-                "startTime": cursor.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
-                "endTime": seg_end.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
-                "stage": stage_code[name],
-            })
+            stages.append({"startTime": utc_z(cursor), "endTime": utc_z(seg_end), "stage": stage_code[name]})
             cursor = seg_end
         if stages and cursor < end:
-            stages[-1]["endTime"] = end.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            stages[-1]["endTime"] = utc_z(end)
     data = {}
     if stages:
         data["stages"] = stages
@@ -142,8 +155,8 @@ def build_sleep_payload(row) -> dict | None:
         data["is_nap"] = True
     return {
         "activity_type": "nap" if is_nap else "sleep",
-        "start_time": start.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
-        "end_time": end.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "start_time": utc_z(start),
+        "end_time": utc_z(end),
         "title": "小米健康睡眠",
         "data": data,
     }
@@ -152,6 +165,8 @@ def build_sleep_payload(row) -> dict | None:
 def main() -> None:
     if not TOKEN:
         fail("missing auth token")
+    if not MI_API_KEY or not MI_USER_ID:
+        fail("小米账号尚未绑定，请先在数据采集页连接小米账号")
 
     try:
         days = int(os.environ.get("XIAOMI_SYNC_DAYS", "7"))
@@ -165,27 +180,27 @@ def main() -> None:
 
     lock_file = open(LOCK_PATH, "a+")
     with contextlib.suppress(Exception):
-        fcntl.flock(lock_file, fcntl.LOCK_EX)  # serialize overlapping app-open syncs
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
 
     if not os.path.exists(DB_PATH):
         fail("mi-fitness database not found; server bridge is not configured")
 
-    cli_summary = run_cli_sync(start_date, end_date)
+    cli_summary = bridge_sync(start_date, end_date)
 
     conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=15)
     conn.row_factory = sqlite3.Row
     cur = conn.cursor()
     start_iso = start_date.isoformat()
     end_iso = end_date.isoformat()
+    uid = MI_USER_ID
 
     cum_items: list[dict] = []
     point_items: list[dict] = []
 
-    # Daily activity (cumulative metrics -> source aurboda at 12:00 Asia/Shanghai)
     rows = cur.execute(
         "SELECT date, steps, distance_m, active_kcal FROM daily_activity "
-        "WHERE date >= ? AND date <= ? ORDER BY date",
-        (start_iso, end_iso),
+        "WHERE user_id = ? AND date >= ? AND date <= ? ORDER BY date",
+        (uid, start_iso, end_iso),
     ).fetchall()
     daily_dates = []
     for row in rows:
@@ -198,26 +213,24 @@ def main() -> None:
         if row["active_kcal"] is not None:
             cum_items.append({"metric": "calories_active", "time": t, "unit": "kcal", "value": row["active_kcal"]})
 
-    # Daily point metrics aggregated from samples. Timestamps are stored as local
-    # ISO strings with +08:00; substr(1,10) gives the local calendar date.
     spo2_rows = cur.execute(
         "SELECT substr(timestamp,1,10) d, AVG(spo2_pct) v FROM spo2_samples "
-        "WHERE substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d",
-        (start_iso, end_iso),
+        "WHERE user_id = ? AND substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d",
+        (uid, start_iso, end_iso),
     ).fetchall()
     spo2_map = {r["d"]: r["v"] for r in spo2_rows}
 
     stress_rows = cur.execute(
         "SELECT substr(timestamp,1,10) d, AVG(stress_score) v FROM stress_samples "
-        "WHERE substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d",
-        (start_iso, end_iso),
+        "WHERE user_id = ? AND substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d",
+        (uid, start_iso, end_iso),
     ).fetchall()
     stress_map = {r["d"]: r["v"] for r in stress_rows}
 
     hr_rows = cur.execute(
         "SELECT substr(timestamp,1,10) d, sample_type, AVG(bpm) v FROM heart_rate_samples "
-        "WHERE substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d, sample_type",
-        (start_iso, end_iso),
+        "WHERE user_id = ? AND substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d, sample_type",
+        (uid, start_iso, end_iso),
     ).fetchall()
     hr_map: dict[str, dict[str, float]] = {}
     for r in hr_rows:
@@ -248,18 +261,16 @@ def main() -> None:
             fail(f"point metrics import failed ({status})", detail=body)
         imported_metrics += len(point_items)
 
-    # Sleep sessions -> /activities, skipping sessions that already exist in the
-    # same window (matched by start time within 2 minutes) so app-open syncs are idempotent.
     sleep_rows = cur.execute(
         "SELECT start_at, end_at, stages, sleep_score, is_nap FROM sleep_sessions "
-        "WHERE substr(start_at,1,10) >= ? AND substr(start_at,1,10) <= ? ORDER BY start_at",
-        (start_iso, end_iso),
+        "WHERE user_id = ? AND substr(start_at,1,10) >= ? AND substr(start_at,1,10) <= ? ORDER BY start_at",
+        (uid, start_iso, end_iso),
     ).fetchall()
 
     existing_starts: list[float] = []
     try:
-        q_start = (dt.datetime.combine(start_date - dt.timedelta(days=1), dt.time.min, TZ)).astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
-        q_end = (dt.datetime.combine(end_date + dt.timedelta(days=2), dt.time.min, TZ)).astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        q_start = utc_z(dt.datetime.combine(start_date - dt.timedelta(days=1), dt.time.min, TZ))
+        q_end = utc_z(dt.datetime.combine(end_date + dt.timedelta(days=2), dt.time.min, TZ))
         status, body = http_json("GET", f"/activities?start={q_start}&end={q_end}")
         if 200 <= status < 300:
             for act in body.get("data", []) if isinstance(body, dict) else []:
@@ -294,6 +305,7 @@ def main() -> None:
         "range_days": days,
         "start_date": start_iso,
         "end_date": end_iso,
+        "xiaomi_user_id": uid,
         "metrics_imported": imported_metrics,
         "metric_points": {
             "daily_activity_days": len(daily_dates),
@@ -307,9 +319,6 @@ def main() -> None:
         "sleep_skipped": sleep_skipped,
         "bridge": cli_summary,
     }
-    with contextlib.suppress(Exception):
-        with open(LAST_PATH, "w", encoding="utf-8") as fh:
-            json.dump(summary, fh, ensure_ascii=False)
     print(json.dumps(summary, ensure_ascii=False))
 
 

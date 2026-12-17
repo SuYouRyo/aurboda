@@ -24,3 +24,6 @@ local.properties
 *.key
 *.mobileprovision
 
+.env.runtime
+.env.systemd
+data/xiaomi-bindings.json
