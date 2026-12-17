@@ -295,5 +295,5 @@ export const registerStage2Routes = ({
   )
 
   httpd.use(router as unknown as Express)
-  httpd.use(createSharingRouter({ authMiddleware, sharing: centralDb.sharing, userExists }) as unknown as Express)
+  httpd.use(createSharingRouter({ authMiddleware, sharing: centralDb as unknown as SharingApi, userExists }) as unknown as Express)
 }
