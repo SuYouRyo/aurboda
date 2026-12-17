@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""One-shot Xiaomi Health (mi-fitness) cloud sync for 拾序 Aevia.
+
+Invoked on demand by the authenticated `/health/xiaomi/sync` route when the
+user opens the app / taps sync. It:
+  1. runs the configured mi-fitness MCP CLI incremental sync (cached in SQLite),
+  2. reads the server-side mi-fitness SQLite cache for the recent window,
+  3. imports daily activity metrics, daily point metrics (heart rate, resting
+     heart rate, SpO2, stress) and sleep sessions into the Aurboda backend for
+     the requesting user (Bearer token comes from env, never argv).
+
+No background process or scheduler is started here. One invocation = one
+foreground sync.
+
+Env:
+  AURBODA_TOKEN   (required) Bearer token of the requesting Aevia user
+  AURBODA_URL     default http://127.0.0.1:3900
+  XIAOMI_SYNC_DAYS default 7 (1..30)
+  MI_FITNESS_DB   default /root/.local/share/mi-fitness-mcp/mi_fitness.db
+  MI_FITNESS_CLI  default /root/mi-fitness-mcp-cn/.venv/bin/mi-fitness-mcp
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from zoneinfo import ZoneInfo
+
+BASE = os.environ.get("AURBODA_URL", "http://127.0.0.1:3900").rstrip("/")
+TOKEN = os.environ.get("AURBODA_TOKEN", "").strip()
+DB_PATH = os.environ.get("MI_FITNESS_DB", "/root/.local/share/mi-fitness-mcp/mi_fitness.db")
+CLI = os.environ.get("MI_FITNESS_CLI", "/root/mi-fitness-mcp-cn/.venv/bin/mi-fitness-mcp")
+LOCK_PATH = os.environ.get("XIAOMI_SYNC_LOCK", "/tmp/aevia-xiaomi-health-sync.lock")
+LAST_PATH = os.environ.get("XIAOMI_SYNC_LAST", "/tmp/aevia-xiaomi-health-last.json")
+TZ = ZoneInfo("Asia/Shanghai")
+
+
+def fail(message: str, **extra) -> None:
+    payload = {"success": False, "error": message, **extra}
+    print(json.dumps(payload, ensure_ascii=False))
+    sys.exit(1)
+
+
+def http_json(method: str, path: str, body: dict | None = None, timeout: int = 30):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        BASE + path,
+        data=data,
+        method=method,
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return resp.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", "replace")
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except Exception:
+            parsed = {"raw": raw[:500]}
+        return err.code, parsed
+
+
+def run_cli_sync(start_date: dt.date, end_date: dt.date) -> str:
+    if not os.path.exists(CLI):
+        fail(f"mi-fitness CLI not found at {CLI}")
+    cmd = [CLI, "sync", "--start-date", start_date.isoformat(), "--end-date", end_date.isoformat()]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        fail("mi-fitness cloud sync timed out")
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
+        fail("mi-fitness cloud sync failed", detail=" | ".join(tail)[:400])
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else "ok"
+
+
+def avg(values):
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return None
+    return sum(vals) / len(vals)
+
+
+def iso_with_tz(value: str) -> dt.datetime:
+    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=TZ)
+    return parsed.astimezone(TZ)
+
+
+def build_sleep_payload(row) -> dict | None:
+    start_at, end_at, stages_raw, score, is_nap = row
+    try:
+        start = iso_with_tz(start_at)
+        end = iso_with_tz(end_at)
+    except Exception:
+        return None
+    if end <= start:
+        return None
+    stage_code = {"awake": 1, "light": 4, "deep": 5, "rem": 6}
+    stages = []
+    try:
+        raw_stages = json.loads(stages_raw) if stages_raw else []
+    except Exception:
+        raw_stages = []
+    if isinstance(raw_stages, list):
+        cursor = start
+        for item in raw_stages:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("stage", "")).lower()
+            minutes = item.get("minutes")
+            if name not in stage_code or not isinstance(minutes, (int, float)) or minutes <= 0:
+                continue
+            seg_end = min(end, cursor + dt.timedelta(minutes=float(minutes)))
+            if seg_end <= cursor:
+                continue
+            stages.append({
+                "startTime": cursor.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "endTime": seg_end.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "stage": stage_code[name],
+            })
+            cursor = seg_end
+        if stages and cursor < end:
+            stages[-1]["endTime"] = end.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    data = {}
+    if stages:
+        data["stages"] = stages
+    if score is not None:
+        data["sleep_score"] = score
+    if is_nap:
+        data["is_nap"] = True
+    return {
+        "activity_type": "nap" if is_nap else "sleep",
+        "start_time": start.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "end_time": end.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "title": "小米健康睡眠",
+        "data": data,
+    }
+
+
+def main() -> None:
+    if not TOKEN:
+        fail("missing auth token")
+
+    try:
+        days = int(os.environ.get("XIAOMI_SYNC_DAYS", "7"))
+    except ValueError:
+        days = 7
+    days = max(1, min(30, days))
+
+    today = dt.datetime.now(TZ).date()
+    start_date = today - dt.timedelta(days=days - 1)
+    end_date = today
+
+    lock_file = open(LOCK_PATH, "a+")
+    with contextlib.suppress(Exception):
+        fcntl.flock(lock_file, fcntl.LOCK_EX)  # serialize overlapping app-open syncs
+
+    if not os.path.exists(DB_PATH):
+        fail("mi-fitness database not found; server bridge is not configured")
+
+    cli_summary = run_cli_sync(start_date, end_date)
+
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=15)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    start_iso = start_date.isoformat()
+    end_iso = end_date.isoformat()
+
+    cum_items: list[dict] = []
+    point_items: list[dict] = []
+
+    # Daily activity (cumulative metrics -> source aurboda at 12:00 Asia/Shanghai)
+    rows = cur.execute(
+        "SELECT date, steps, distance_m, active_kcal FROM daily_activity "
+        "WHERE date >= ? AND date <= ? ORDER BY date",
+        (start_iso, end_iso),
+    ).fetchall()
+    daily_dates = []
+    for row in rows:
+        t = f"{row['date']}T04:00:00Z"
+        daily_dates.append(row["date"])
+        if row["steps"] is not None:
+            cum_items.append({"metric": "steps", "time": t, "unit": "count", "value": row["steps"]})
+        if row["distance_m"] is not None:
+            cum_items.append({"metric": "distance", "time": t, "unit": "m", "value": row["distance_m"]})
+        if row["active_kcal"] is not None:
+            cum_items.append({"metric": "calories_active", "time": t, "unit": "kcal", "value": row["active_kcal"]})
+
+    # Daily point metrics aggregated from samples. Timestamps are stored as local
+    # ISO strings with +08:00; substr(1,10) gives the local calendar date.
+    spo2_rows = cur.execute(
+        "SELECT substr(timestamp,1,10) d, AVG(spo2_pct) v FROM spo2_samples "
+        "WHERE substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d",
+        (start_iso, end_iso),
+    ).fetchall()
+    spo2_map = {r["d"]: r["v"] for r in spo2_rows}
+
+    stress_rows = cur.execute(
+        "SELECT substr(timestamp,1,10) d, AVG(stress_score) v FROM stress_samples "
+        "WHERE substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d",
+        (start_iso, end_iso),
+    ).fetchall()
+    stress_map = {r["d"]: r["v"] for r in stress_rows}
+
+    hr_rows = cur.execute(
+        "SELECT substr(timestamp,1,10) d, sample_type, AVG(bpm) v FROM heart_rate_samples "
+        "WHERE substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? GROUP BY d, sample_type",
+        (start_iso, end_iso),
+    ).fetchall()
+    hr_map: dict[str, dict[str, float]] = {}
+    for r in hr_rows:
+        hr_map.setdefault(r["d"], {})[r["sample_type"]] = r["v"]
+
+    all_days = sorted(set(daily_dates) | set(spo2_map) | set(stress_map) | set(hr_map))
+    for d in all_days:
+        t = f"{d}T04:00:00Z"
+        if d in spo2_map:
+            point_items.append({"metric": "spo2", "source": "mi-fitness", "time": t, "unit": "%", "value": round(spo2_map[d], 1)})
+        if d in stress_map:
+            point_items.append({"metric": "stress_level", "source": "mi-fitness", "time": t, "unit": "score", "value": round(stress_map[d], 1)})
+        types = hr_map.get(d, {})
+        if "resting" in types:
+            point_items.append({"metric": "resting_heart_rate", "source": "mi-fitness", "time": t, "unit": "bpm", "value": round(types["resting"])})
+        if "passive" in types:
+            point_items.append({"metric": "heart_rate", "source": "mi-fitness", "time": t, "unit": "bpm", "value": round(types["passive"])})
+
+    imported_metrics = 0
+    if cum_items:
+        status, body = http_json("POST", "/metrics/bulk", {"source": "aurboda", "data": cum_items})
+        if status < 200 or status >= 300:
+            fail(f"metrics import failed ({status})", detail=body)
+        imported_metrics += len(cum_items)
+    if point_items:
+        status, body = http_json("POST", "/metrics/bulk", {"source": "mi-fitness", "data": point_items})
+        if status < 200 or status >= 300:
+            fail(f"point metrics import failed ({status})", detail=body)
+        imported_metrics += len(point_items)
+
+    # Sleep sessions -> /activities, skipping sessions that already exist in the
+    # same window (matched by start time within 2 minutes) so app-open syncs are idempotent.
+    sleep_rows = cur.execute(
+        "SELECT start_at, end_at, stages, sleep_score, is_nap FROM sleep_sessions "
+        "WHERE substr(start_at,1,10) >= ? AND substr(start_at,1,10) <= ? ORDER BY start_at",
+        (start_iso, end_iso),
+    ).fetchall()
+
+    existing_starts: list[float] = []
+    try:
+        q_start = (dt.datetime.combine(start_date - dt.timedelta(days=1), dt.time.min, TZ)).astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        q_end = (dt.datetime.combine(end_date + dt.timedelta(days=2), dt.time.min, TZ)).astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        status, body = http_json("GET", f"/activities?start={q_start}&end={q_end}")
+        if 200 <= status < 300:
+            for act in body.get("data", []) if isinstance(body, dict) else []:
+                if act.get("activity_type") in ("sleep", "nap") and act.get("start_time"):
+                    try:
+                        existing_starts.append(iso_with_tz(act["start_time"]).timestamp())
+                    except Exception:
+                        pass
+    except Exception:
+        existing_starts = []
+
+    sleep_imported = 0
+    sleep_skipped = 0
+    for row in sleep_rows:
+        payload = build_sleep_payload(row)
+        if not payload:
+            continue
+        start_ts = iso_with_tz(payload["start_time"]).timestamp()
+        if any(abs(start_ts - e) <= 120 for e in existing_starts):
+            sleep_skipped += 1
+            continue
+        status, body = http_json("POST", "/activities", payload)
+        if 200 <= status < 300:
+            sleep_imported += 1
+            existing_starts.append(start_ts)
+        else:
+            fail(f"sleep import failed ({status})", detail=body)
+
+    summary = {
+        "success": True,
+        "synced_at": dt.datetime.now(TZ).isoformat(timespec="seconds"),
+        "range_days": days,
+        "start_date": start_iso,
+        "end_date": end_iso,
+        "metrics_imported": imported_metrics,
+        "metric_points": {
+            "daily_activity_days": len(daily_dates),
+            "steps": sum(1 for x in cum_items if x["metric"] == "steps"),
+            "heart_rate": sum(1 for x in point_items if x["metric"] == "heart_rate"),
+            "resting_heart_rate": sum(1 for x in point_items if x["metric"] == "resting_heart_rate"),
+            "spo2": sum(1 for x in point_items if x["metric"] == "spo2"),
+            "stress_level": sum(1 for x in point_items if x["metric"] == "stress_level"),
+        },
+        "sleep_imported": sleep_imported,
+        "sleep_skipped": sleep_skipped,
+        "bridge": cli_summary,
+    }
+    with contextlib.suppress(Exception):
+        with open(LAST_PATH, "w", encoding="utf-8") as fh:
+            json.dump(summary, fh, ensure_ascii=False)
+    print(json.dumps(summary, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        fail(f"unexpected error: {exc}")

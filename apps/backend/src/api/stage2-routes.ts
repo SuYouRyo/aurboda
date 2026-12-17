@@ -29,6 +29,7 @@ declare global {
 import { DEVICE_DOMAINS } from '../services/devices.ts'
 import type { SharingApi } from '../services/sharing.ts'
 import { createSharingRouter } from './sharing-routes.ts'
+import { createXiaomiHealthRouter } from "./xiaomi-health-routes.ts"
 
 /**
  * The subset of CentralDb this router needs. Declared structurally so the router
@@ -296,4 +297,5 @@ export const registerStage2Routes = ({
 
   httpd.use(router as unknown as Express)
   httpd.use(createSharingRouter({ authMiddleware, sharing: centralDb as unknown as SharingApi, userExists }) as unknown as Express)
+  httpd.use(createXiaomiHealthRouter({ authMiddleware }) as unknown as Express)
 }
