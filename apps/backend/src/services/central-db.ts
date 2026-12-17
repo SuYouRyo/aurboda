@@ -110,6 +110,13 @@ import {
   type DeviceApi,
 } from './devices.ts'
 import {
+  createSharingApi,
+  CREATE_SHARE_GRANTS_TABLE,
+  CREATE_SHARE_INVITATIONS_TABLE,
+  CREATE_SHARING_INDEXES,
+  type SharingApi,
+} from './sharing.ts'
+import {
   createInvitationKeyApi,
   CREATE_INVITATION_KEYS_INDEXES,
   CREATE_INVITATION_KEYS_TABLE,
@@ -240,6 +247,7 @@ export interface CentralDb
     InvitationKeyApi,
     RefreshTokenApi,
     DeviceApi,
+    SharingApi,
     RelaysApi,
     SharedNutrientRecommendationsApi,
     UserAccountsApi,
@@ -606,6 +614,10 @@ export const createCentralDb = (deps: CentralDbDeps): CentralDb => {
       await client.query(CREATE_DEVICE_GRANTS_TABLE)
       for (const stmt of CREATE_DEVICES_INDEXES) await client.query(stmt)
 
+      await client.query(CREATE_SHARE_INVITATIONS_TABLE)
+      await client.query(CREATE_SHARE_GRANTS_TABLE)
+      for (const stmt of CREATE_SHARING_INDEXES) await client.query(stmt)
+
       await client.query(CREATE_INVITATION_KEYS_TABLE)
       for (const stmt of CREATE_INVITATION_KEYS_INDEXES) await client.query(stmt)
 
@@ -661,6 +673,7 @@ export const createCentralDb = (deps: CentralDbDeps): CentralDb => {
     },
 
     ...createDeviceApi(getClient),
+    ...createSharingApi(getClient, deps.withTransaction),
     ...createInvitationKeyApi(getClient, deps.withTransaction),
     ...createRefreshTokenApi(getClient, deps.withTransaction),
     ...createAccountEmailTokensApi(getClient, deps.withTransaction),
