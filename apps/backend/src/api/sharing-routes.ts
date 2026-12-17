@@ -8,7 +8,7 @@
  */
 
 import type { AnyMiddleware, TypedRouter } from '../typed-router.ts'
-import type { ShareGrant, ShareInvitation, SharingApi, SharingOutcome } from '../services/sharing.ts'
+import type { ShareEvent, ShareGrant, ShareInvitation, SharingApi, SharingOutcome } from '../services/sharing.ts'
 
 import { isValidUsername } from '../services/account-signup.ts'
 import {
@@ -40,6 +40,12 @@ const serializeGrant = (g: ShareGrant) => ({
   created_at: g.created_at.toISOString(),
   revoked_at: g.revoked_at ? g.revoked_at.toISOString() : null,
   updated_at: g.updated_at.toISOString(),
+})
+
+const serializeEvent = (e: ShareEvent) => ({
+  ...e,
+  created_at: e.created_at.toISOString(),
+  read_at: e.read_at ? e.read_at.toISOString() : null,
 })
 
 const failureStatus = (outcome: Extract<SharingOutcome<unknown>, { ok: false }>): number => {
@@ -89,6 +95,23 @@ const parseInvitationInput = (
     message = body.message.trim() || null
   }
   return { domains: domains as string[], historyDays, message, toUsername }
+}
+
+const parseEventInput = (
+  body: Record<string, unknown>,
+): { ok: true; toUsername: string; title: string; eventBody: string | null } | { ok: false; error: string } => {
+  const toUsername = typeof body.to_username === 'string' ? body.to_username.trim() : ''
+  const title = typeof body.title === 'string' ? body.title.trim() : ''
+  if (!isValidUsername(toUsername)) return { error: 'to_username must be a valid username', ok: false }
+  if (title.length === 0 || title.length > 120) return { error: 'title must be 1-120 characters', ok: false }
+  let eventBody: string | null = null
+  if (body.body !== undefined && body.body !== null) {
+    if (typeof body.body !== 'string' || body.body.length > 500) {
+      return { error: 'body must be a string of at most 500 characters', ok: false }
+    }
+    eventBody = body.body.trim() || null
+  }
+  return { eventBody, ok: true, title, toUsername }
 }
 
 const unavailable = (
@@ -270,6 +293,68 @@ export const createSharingRouter = ({ authMiddleware, sharing, userExists }: Sha
           return
         }
         res.json({ grant: serializeGrant(outcome.value), success: true })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
+
+  router.get<Record<string, never>, Record<string, unknown>>(
+    '/sharing/events',
+    authMiddleware,
+    async (req, res, next) => {
+      if (!sharing) return unavailable(res)
+      try {
+        const { received, sent } = await sharing.listEvents(req.user ?? '')
+        res.json({
+          received: received.map(serializeEvent),
+          sent: sent.map(serializeEvent),
+          success: true,
+        })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
+
+  router.post<Record<string, never>, Record<string, unknown>>(
+    '/sharing/events',
+    authMiddleware,
+    async (req, res, next) => {
+      if (!sharing) return unavailable(res)
+      try {
+        const input = parseEventInput((req.body ?? {}) as Record<string, unknown>)
+        if (!input.ok) {
+          res.status(400).json({ error: input.error, success: false })
+          return
+        }
+        const outcome = await sharing.createEvent(req.user ?? '', input.toUsername, input.title, input.eventBody)
+        if (!outcome.ok) {
+          res.status(failureStatus(outcome)).json({
+            error: outcome.reason === 'forbidden' ? 'no active events grant for this user' : outcome.reason,
+            success: false,
+          })
+          return
+        }
+        res.json({ event: serializeEvent(outcome.value), success: true })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
+
+  router.post<Record<string, string>, Record<string, unknown>>(
+    '/sharing/events/:id/read',
+    authMiddleware,
+    async (req, res, next) => {
+      if (!sharing) return unavailable(res)
+      try {
+        const outcome = await sharing.markEventRead(String(req.params.id), req.user ?? '')
+        if (!outcome.ok) {
+          res.status(failureStatus(outcome)).json({ error: outcome.reason, success: false })
+          return
+        }
+        res.json({ event: serializeEvent(outcome.value), success: true })
       } catch (err) {
         next(err)
       }

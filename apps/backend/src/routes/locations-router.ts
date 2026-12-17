@@ -27,7 +27,7 @@ import {
   updateNamedLocationBodySchema,
 } from '@aurboda/api-spec'
 
-import { getDetectedLocations as getStoredDetectedLocations } from '../db/index.ts'
+import { getDetectedLocations as getStoredDetectedLocations, getLocationStays, insertLocationStay } from '../db/index.ts'
 import {
   deleteNamedLocation,
   getDetectedLocations,
@@ -45,6 +45,58 @@ import {
 } from '../services/queries/index.ts'
 import { type AnyMiddleware, type TypedRouter, typedRouter } from '../typed-router.ts'
 import { validateBody, validateQuery } from '../validation.ts'
+
+export interface DerivedStayInput {
+  client_id: number
+  algorithm_version: string
+  latitude: number
+  longitude: number
+  start_time: Date
+  end_time: Date
+  place_kind: string
+}
+
+const parseStayRange = (
+  body: Record<string, unknown>,
+): { latitude: number; longitude: number; start: Date; end: Date } | null => {
+  const latitude = Number(body.latitude)
+  const longitude = Number(body.longitude)
+  const start = new Date(String(body.start_time ?? ''))
+  const end = new Date(String(body.end_time ?? ''))
+  const coordsOk =
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+  const datesOk =
+    !Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end.getTime() >= start.getTime()
+  return coordsOk && datesOk ? { end, latitude, longitude, start } : null
+}
+
+const parseDerivedStayInput = (
+  body: Record<string, unknown>,
+): DerivedStayInput | null => {
+  const clientId = Number(body.client_id)
+  const range = parseStayRange(body)
+  if (!Number.isFinite(clientId) || !range) return null
+  const algorithmVersion = typeof body.algorithm_version === 'string' && body.algorithm_version.trim()
+    ? body.algorithm_version.trim().slice(0, 32)
+    : 'stay-v1'
+  const placeKind = typeof body.place_kind === 'string' && body.place_kind.trim()
+    ? body.place_kind.trim().slice(0, 32)
+    : 'UNKNOWN'
+  return {
+    algorithm_version: algorithmVersion,
+    client_id: clientId,
+    end_time: range.end,
+    latitude: range.latitude,
+    longitude: range.longitude,
+    place_kind: placeKind,
+    start_time: range.start,
+  }
+}
 
 export const createLocationsRouter = (
   authMiddleware: AnyMiddleware,
@@ -253,6 +305,63 @@ export const createLocationsRouter = (
       const location = await insertNamedLocation(user, { lat, lon, name, radius })
       onNamedLocationsChanged?.(user)
       res.json({ data: location, success: true })
+    },
+  )
+
+  // Client-derived stay points (LocationPlaceDerived on Android). Upsert is
+  // idempotent by (client_id, algorithm_version).
+  router.get<Record<string, never>, Record<string, unknown>>(
+    '/derived-stays',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        const startRaw = typeof req.query.start === 'string' ? req.query.start : undefined
+        const endRaw = typeof req.query.end === 'string' ? req.query.end : undefined
+        const start = startRaw ? new Date(startRaw) : undefined
+        const end = endRaw ? new Date(endRaw) : undefined
+        if ((start && Number.isNaN(start.getTime())) || (end && Number.isNaN(end.getTime()))) {
+          res.status(400).json({ error: 'invalid start/end', success: false })
+          return
+        }
+        const rows = await getLocationStays(req.user!, start, end)
+        res.json({
+          data: rows.map((r) => ({
+            ...r,
+            created_at: r.created_at.toISOString(),
+            end_time: r.end_time.toISOString(),
+            start_time: r.start_time.toISOString(),
+          })),
+          success: true,
+        })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
+
+  router.post<Record<string, never>, Record<string, unknown>>(
+    '/derived-stays',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        const input = parseDerivedStayInput((req.body ?? {}) as Record<string, unknown>)
+        if (!input) {
+          res.status(400).json({ error: 'invalid stay payload', success: false })
+          return
+        }
+        const row = await insertLocationStay(req.user ?? '', input)
+        res.json({
+          data: {
+            ...row,
+            created_at: row.created_at.toISOString(),
+            end_time: row.end_time.toISOString(),
+            start_time: row.start_time.toISOString(),
+          },
+          success: true,
+        })
+      } catch (err) {
+        next(err)
+      }
     },
   )
 

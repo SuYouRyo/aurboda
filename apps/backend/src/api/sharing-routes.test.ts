@@ -156,6 +156,56 @@ describe('Sharing routes', () => {
     expect(expired.status).toBe(410)
   })
 
+  test('POST /sharing/events sends only with an active events grant and lists ISO dates', async () => {
+    const created = {
+      body: '记得带伞',
+      created_at: new Date('2026-12-17T03:00:00.000Z'),
+      grantee: 'bob',
+      id: '9',
+      owner: 'alice',
+      read_at: null,
+      title: '提醒',
+    }
+    const sharing = {
+      createEvent: async (_owner: string, grantee: string) =>
+        grantee === 'bob' ? { ok: true, value: created } : { ok: false, reason: 'forbidden' },
+      listEvents: async () => ({ received: [created], sent: [] }),
+      markEventRead: async (_id: string, user: string) =>
+        user === 'bob' ? { ok: true, value: { ...created, read_at: new Date('2026-12-17T03:05:00.000Z') } } : { ok: false, reason: 'forbidden' },
+    }
+    const { app, auth } = buildApp(sharing)
+    const alice = auth.createToken('alice')
+    const bob = auth.createToken('bob')
+
+    const ok = await supertest(app)
+      .post('/sharing/events')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ to_username: 'bob', title: '提醒', body: '记得带伞' })
+    expect(ok.status).toBe(200)
+    expect(ok.body.event.created_at).toBe('2026-12-17T03:00:00.000Z')
+
+    const noGrant = await supertest(app)
+      .post('/sharing/events')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ to_username: 'carol', title: '提醒' })
+    expect(noGrant.status).toBe(403)
+
+    const blankTitle = await supertest(app)
+      .post('/sharing/events')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({ to_username: 'bob', title: '  ' })
+    expect(blankTitle.status).toBe(400)
+
+    const list = await supertest(app).get('/sharing/events').set('Authorization', `Bearer ${bob}`)
+    expect(list.status).toBe(200)
+    expect(list.body.received[0].id).toBe('9')
+    expect(list.body.sent).toEqual([])
+
+    const read = await supertest(app).post('/sharing/events/9/read').set('Authorization', `Bearer ${bob}`).send({})
+    expect(read.status).toBe(200)
+    expect(read.body.event.read_at).toBe('2026-12-17T03:05:00.000Z')
+  })
+
   test('PATCH /sharing/grants/:id rejects an empty update and passes fields through', async () => {
     const sharing = {
       updateGrant: async () => ({

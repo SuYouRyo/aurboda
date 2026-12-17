@@ -75,4 +75,24 @@ export const locationsTables: Record<string, string> = {
   places_indexes: `
     CREATE INDEX IF NOT EXISTS idx_places_geo ON places USING GIST (location)
   `,
+
+  // Client-derived stay points (LocationPlaceDerived on Android). Idempotent by
+  // (client_id, algorithm_version) so retries from the upload worker never duplicate.
+  location_stays: `
+    CREATE TABLE IF NOT EXISTS location_stays (
+      id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      client_id         BIGINT NOT NULL,
+      algorithm_version VARCHAR(32) NOT NULL DEFAULT 'stay-v1',
+      latitude          DOUBLE PRECISION NOT NULL,
+      longitude         DOUBLE PRECISION NOT NULL,
+      start_time        TIMESTAMPTZ NOT NULL,
+      end_time          TIMESTAMPTZ NOT NULL,
+      place_kind        VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN',
+      created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT unique_location_stay UNIQUE (client_id, algorithm_version)
+    )
+  `,
+  location_stays_indexes: `
+    CREATE INDEX IF NOT EXISTS idx_location_stays_start ON location_stays (start_time DESC)
+  `,
 }

@@ -22,10 +22,15 @@ vi.mock('../services/queries/index.ts', () => ({
   queryOvernightStays: vi.fn(),
 }))
 
-vi.mock('../db/index.ts', () => ({ getDetectedLocations: vi.fn() }))
+vi.mock('../db/index.ts', () => ({
+  getDetectedLocations: vi.fn(),
+  getLocationStays: vi.fn(),
+  insertLocationStay: vi.fn(),
+}))
 
 const service = await import('../services/locations.ts')
 const queries = await import('../services/queries/index.ts')
+const db = await import('../db/index.ts')
 
 const home = { id: 'loc-1', lat: 59.33, lon: 18.07, name: 'Home', radius: 100 } as unknown as NamedLocation
 
@@ -213,5 +218,60 @@ describe('GET /locations/raw', () => {
 
     expect(res.status).toBe(400)
     expect(service.getRawLocationPoints).not.toHaveBeenCalled()
+  })
+})
+
+describe('locations router derived stays', () => {
+  const row = {
+    algorithm_version: 'stay-v1',
+    client_id: 12,
+    created_at: new Date('2026-12-17T04:00:00.000Z'),
+    end_time: new Date('2026-12-17T03:30:00.000Z'),
+    id: 'stay-1',
+    latitude: 26.647,
+    longitude: 106.63,
+    place_kind: 'UNKNOWN',
+    start_time: new Date('2026-12-17T03:00:00.000Z'),
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(db.insertLocationStay).mockResolvedValue(row)
+    vi.mocked(db.getLocationStays).mockResolvedValue([row])
+  })
+
+  test('POST /derived-stays upserts a valid stay and serializes dates', async () => {
+    const res = await supertest(buildApp())
+      .post('/locations/derived-stays')
+      .send({
+        algorithm_version: 'stay-v1',
+        client_id: 12,
+        end_time: '2026-12-17T03:30:00.000Z',
+        latitude: 26.647,
+        longitude: 106.63,
+        place_kind: 'UNKNOWN',
+        start_time: '2026-12-17T03:00:00.000Z',
+      })
+
+    expect(res.status).toBe(200)
+    expect(res.body.data.start_time).toBe('2026-12-17T03:00:00.000Z')
+    expect(db.insertLocationStay).toHaveBeenCalledWith('tester', expect.objectContaining({ client_id: 12 }))
+  })
+
+  test('POST /derived-stays rejects invalid payloads', async () => {
+    const res = await supertest(buildApp())
+      .post('/locations/derived-stays')
+      .send({ client_id: 12, latitude: 200, longitude: 106, start_time: 'bad', end_time: 'bad' })
+
+    expect(res.status).toBe(400)
+    expect(db.insertLocationStay).not.toHaveBeenCalled()
+  })
+
+  test('GET /derived-stays returns stored stays', async () => {
+    const res = await supertest(buildApp()).get('/locations/derived-stays')
+
+    expect(res.status).toBe(200)
+    expect(res.body.data[0].id).toBe('stay-1')
+    expect(db.getLocationStays).toHaveBeenCalledWith('tester', undefined, undefined)
   })
 })

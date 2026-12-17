@@ -58,12 +58,26 @@ export const CREATE_SHARE_GRANTS_TABLE = `
   )
 `
 
+export const CREATE_SHARE_EVENTS_TABLE = `
+  CREATE TABLE IF NOT EXISTS share_events (
+    id          BIGSERIAL PRIMARY KEY,
+    owner       VARCHAR(255) NOT NULL,
+    grantee     VARCHAR(255) NOT NULL,
+    title       VARCHAR(120) NOT NULL,
+    body        TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    read_at     TIMESTAMPTZ
+  )
+`
+
 export const CREATE_SHARING_INDEXES = [
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_share_invitations_pending ON share_invitations (from_username, to_username) WHERE status = 'pending'",
   'CREATE INDEX IF NOT EXISTS idx_share_invitations_to ON share_invitations (to_username, status)',
   'CREATE INDEX IF NOT EXISTS idx_share_invitations_from ON share_invitations (from_username, status)',
   'CREATE INDEX IF NOT EXISTS idx_share_grants_owner ON share_grants (owner, status)',
   'CREATE INDEX IF NOT EXISTS idx_share_grants_grantee ON share_grants (grantee, status)',
+  'CREATE INDEX IF NOT EXISTS idx_share_events_grantee ON share_events (grantee, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_share_events_owner ON share_events (owner, created_at DESC)',
 ]
 
 export type InvitationStatus = 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired'
@@ -109,7 +123,25 @@ export type SharingOutcome<T> =
         | 'self'
     }
 
+export interface ShareEvent {
+  id: string
+  owner: string
+  grantee: string
+  title: string
+  body: string | null
+  created_at: Date
+  read_at: Date | null
+}
+
 export interface SharingApi {
+  createEvent: (
+    owner: string,
+    grantee: string,
+    title: string,
+    body?: string | null,
+  ) => Promise<SharingOutcome<ShareEvent>>
+  listEvents: (username: string) => Promise<{ received: ShareEvent[]; sent: ShareEvent[] }>
+  markEventRead: (id: string, grantee: string) => Promise<SharingOutcome<ShareEvent>>
   createInvitation: (
     fromUsername: string,
     toUsername: string,
@@ -163,6 +195,16 @@ const mapInvitation = (row: Record<string, unknown>): ShareInvitation => ({
   responded_at: (row.responded_at as Date | null) ?? null,
   status: (row.effective_status ?? row.status) as InvitationStatus,
   to_username: row.to_username as string,
+})
+
+const mapEvent = (row: Record<string, unknown>): ShareEvent => ({
+  body: (row.body as string | null) ?? null,
+  created_at: row.created_at as Date,
+  grantee: row.grantee as string,
+  id: String(row.id),
+  owner: row.owner as string,
+  read_at: (row.read_at as Date | null) ?? null,
+  title: row.title as string,
 })
 
 const mapGrant = (row: Record<string, unknown>): ShareGrant => ({
@@ -358,12 +400,61 @@ export const createSharingApi = (
     return rows.length === 0 ? null : mapGrant(rows[0])
   }
 
+  const createEvent: SharingApi['createEvent'] = async (owner, grantee, title, body = null) => {
+    const client = await getClient()
+    const { rows: grants } = await client.query(
+      `SELECT * FROM share_grants WHERE owner = $1 AND grantee = $2 AND status = 'active'`,
+      [owner, grantee],
+    )
+    if (grants.length === 0) return { ok: false, reason: 'forbidden' }
+    const grant = mapGrant(grants[0])
+    if (!grant.domains.includes('events')) return { ok: false, reason: 'forbidden' }
+    const { rows } = await client.query(
+      `INSERT INTO share_events (owner, grantee, title, body) VALUES ($1, $2, $3, $4) RETURNING *`,
+      [owner, grantee, title, body],
+    )
+    return { ok: true, value: mapEvent(rows[0]) }
+  }
+
+  const listEvents: SharingApi['listEvents'] = async (username) => {
+    const client = await getClient()
+    const received = await client.query(
+      `SELECT e.* FROM share_events e
+       JOIN share_grants g ON g.owner = e.owner AND g.grantee = e.grantee
+       WHERE e.grantee = $1 AND g.status = 'active' AND 'events' = ANY(g.domains)
+       ORDER BY e.created_at DESC LIMIT 100`,
+      [username],
+    )
+    const sent = await client.query(
+      'SELECT * FROM share_events WHERE owner = $1 ORDER BY created_at DESC LIMIT 100',
+      [username],
+    )
+    return { received: received.rows.map(mapEvent), sent: sent.rows.map(mapEvent) }
+  }
+
+  const markEventRead: SharingApi['markEventRead'] = async (id, username) => {
+    const client = await getClient()
+    const { rows: found } = await client.query('SELECT * FROM share_events WHERE id = $1', [id])
+    if (found.length === 0) return { ok: false, reason: 'not_found' }
+    const event = mapEvent(found[0])
+    if (event.grantee !== username) return { ok: false, reason: 'forbidden' }
+    if (event.read_at) return { ok: true, value: event }
+    const { rows } = await client.query(
+      'UPDATE share_events SET read_at = NOW() WHERE id = $1 RETURNING *',
+      [id],
+    )
+    return { ok: true, value: mapEvent(rows[0]) }
+  }
+
   return {
     cancelInvitation,
+    createEvent,
     createInvitation,
     getActiveGrant,
+    listEvents,
     listGrants,
     listInvitations,
+    markEventRead,
     respondInvitation,
     revokeGrant,
     updateGrant,
