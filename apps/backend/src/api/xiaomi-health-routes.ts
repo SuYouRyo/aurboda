@@ -37,6 +37,8 @@ interface XiaomiBinding {
   api_key: string
   enabled: boolean
   bound_at: string
+  /** False until the first post-bind sync has pulled the wider history window. */
+  backfilled?: boolean
   last_sync?: Record<string, unknown> | null
   last_error?: string | null
 }
@@ -159,6 +161,7 @@ const bindingStatus = (b: XiaomiBinding | undefined): Record<string, unknown> =>
   xiaomi_user_id: b?.xiaomi_user_id ?? null,
   xiaomi_user_id_masked: b?.xiaomi_user_id ? maskUserId(b.xiaomi_user_id) : null,
   bound_at: b?.bound_at ?? null,
+  backfilled: b?.backfilled ?? false,
   last_sync: b?.last_sync ?? null,
   last_error: b?.last_error ?? null,
 })
@@ -236,6 +239,7 @@ export const createXiaomiHealthRouter = ({
               api_key: apiKey,
               enabled: true,
               bound_at: new Date().toISOString(),
+              backfilled: false,
               last_sync: bindings[username]?.last_sync ?? null,
               last_error: null,
             }
@@ -354,18 +358,22 @@ export const createXiaomiHealthRouter = ({
       }
 
       try {
+        // First successful sync after binding pulls 30 days once; later syncs keep the requested window.
+        const firstBackfill = binding.backfilled !== true
+        const effectiveDays = firstBackfill ? Math.max(days, 30) : days
         const runner = scriptRunner ?? ((t: string, b: XiaomiBinding, d: number) => runScript(t, b, d, scriptPath))
-        const summary = await runner(token, binding, days)
+        const summary = await runner(token, binding, effectiveDays)
         const ok = summary.success !== false
         if (ok) {
           binding.last_sync = summary
           binding.last_error = null
+          if (firstBackfill) binding.backfilled = true
         } else {
           binding.last_error = String(summary.error || '同步失败')
         }
         bindings[username] = binding
         saveBindings(bindings)
-        res.status(ok ? 200 : 502).json({ ...summary, success: ok, ...bindingStatus(binding) })
+        res.status(ok ? 200 : 502).json({ ...summary, success: ok, first_backfill: firstBackfill, ...bindingStatus(binding) })
       } catch (err) {
         const detail = errorDetail(err)
         const message = (detail?.error as string | undefined) || (err instanceof Error ? err.message : 'Xiaomi sync failed')

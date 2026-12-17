@@ -236,6 +236,35 @@ def main() -> None:
     for r in hr_rows:
         hr_map.setdefault(r["d"], {})[r["sample_type"]] = r["v"]
 
+    body_rows = cur.execute(
+        "SELECT timestamp, weight_kg, body_fat_pct, muscle_mass_kg, water_pct, bone_mass_kg, basal_metabolism_kcal "
+        "FROM body_measurements WHERE user_id = ? AND substr(timestamp,1,10) >= ? AND substr(timestamp,1,10) <= ? ORDER BY timestamp",
+        (uid, start_iso, end_iso),
+    ).fetchall()
+    body_metrics = 0
+    for br in body_rows:
+        try:
+            bt = utc_z(iso_with_tz(br["timestamp"]))
+        except Exception:
+            continue
+        def add_body(metric, value, unit):
+            nonlocal_body_metrics[0] += 1
+            point_items.append({"metric": metric, "source": "mi-fitness", "time": bt, "unit": unit, "value": value})
+        nonlocal_body_metrics = [0]
+        if br["weight_kg"] is not None:
+            add_body("weight", br["weight_kg"], "kg")
+        if br["body_fat_pct"] is not None:
+            add_body("body_fat", br["body_fat_pct"], "%")
+        if br["muscle_mass_kg"] is not None:
+            add_body("lean_body_mass", br["muscle_mass_kg"], "kg")
+        if br["bone_mass_kg"] is not None:
+            add_body("bone_mass", br["bone_mass_kg"], "kg")
+        if br["weight_kg"] is not None and br["water_pct"] is not None:
+            add_body("body_water_mass", round(br["weight_kg"] * br["water_pct"] / 100.0, 2), "kg")
+        if br["basal_metabolism_kcal"] is not None:
+            add_body("basal_metabolic_rate", br["basal_metabolism_kcal"], "kcal")
+        body_metrics += nonlocal_body_metrics[0]
+
     all_days = sorted(set(daily_dates) | set(spo2_map) | set(stress_map) | set(hr_map))
     for d in all_days:
         t = f"{d}T04:00:00Z"
@@ -267,20 +296,25 @@ def main() -> None:
         (uid, start_iso, end_iso),
     ).fetchall()
 
-    existing_starts: list[float] = []
+    existing_activities: list[dict] = []
     try:
         q_start = utc_z(dt.datetime.combine(start_date - dt.timedelta(days=1), dt.time.min, TZ))
         q_end = utc_z(dt.datetime.combine(end_date + dt.timedelta(days=2), dt.time.min, TZ))
         status, body = http_json("GET", f"/activities?start={q_start}&end={q_end}")
         if 200 <= status < 300:
             for act in body.get("data", []) if isinstance(body, dict) else []:
-                if act.get("activity_type") in ("sleep", "nap") and act.get("start_time"):
-                    try:
-                        existing_starts.append(iso_with_tz(act["start_time"]).timestamp())
-                    except Exception:
-                        pass
+                if not act.get("start_time"):
+                    continue
+                try:
+                    existing_activities.append({
+                        "start": iso_with_tz(act["start_time"]).timestamp(),
+                        "type": act.get("activity_type") or "",
+                        "title": act.get("title") or "",
+                    })
+                except Exception:
+                    pass
     except Exception:
-        existing_starts = []
+        existing_activities = []
 
     sleep_imported = 0
     sleep_skipped = 0
@@ -289,15 +323,126 @@ def main() -> None:
         if not payload:
             continue
         start_ts = iso_with_tz(payload["start_time"]).timestamp()
-        if any(abs(start_ts - e) <= 120 for e in existing_starts):
+        if any(abs(start_ts - e["start"]) <= 120 and e["type"] in ("sleep", "nap") for e in existing_activities):
             sleep_skipped += 1
             continue
         status, body = http_json("POST", "/activities", payload)
         if 200 <= status < 300:
             sleep_imported += 1
-            existing_starts.append(start_ts)
+            existing_activities.append({"start": start_ts, "type": payload["activity_type"], "title": payload["title"]})
         else:
             fail(f"sleep import failed ({status})", detail=body)
+
+    # Workouts -> /activities. Map mi-fitness workout types onto Aurboda's built-in exercise types.
+    workout_map = {
+        "running": "running",
+        "walking": "walking",
+        "cycling": "biking",
+        "outdoor_cycling": "biking",
+        "indoor_cycling": "biking_stationary",
+        "swimming": "swimming_pool",
+        "strength": "strength_training",
+        "strength_training": "strength_training",
+        "yoga": "yoga",
+        "hiking": "hiking",
+        "jump_rope": "jump_rope",
+        "elliptical": "elliptical",
+        "rowing": "rowing_machine",
+        "stair_climbing": "stair_climbing",
+        "hiit": "high_intensity_interval_training",
+        "dance": "dancing",
+        "dancing": "dancing",
+        "other": "other_workout",
+        "esports": "other_workout",
+    }
+    workout_rows = cur.execute(
+        "SELECT activity_type, start_at, end_at, duration_minutes, distance_m, calories_kcal, "
+        "avg_heart_rate_bpm, max_heart_rate_bpm, total_steps FROM workouts "
+        "WHERE user_id = ? AND substr(start_at,1,10) >= ? AND substr(start_at,1,10) <= ? ORDER BY start_at",
+        (uid, start_iso, end_iso),
+    ).fetchall()
+    workouts_imported = 0
+    workouts_skipped = 0
+    workouts_failed = 0
+    workout_errors: list[str] = []
+    for wr in workout_rows:
+        try:
+            start = iso_with_tz(wr["start_at"])
+            end = iso_with_tz(wr["end_at"]) if wr["end_at"] else None
+        except Exception:
+            continue
+        if end is not None and end <= start:
+            continue
+        start_ts = start.timestamp()
+        if any(abs(start_ts - e["start"]) <= 120 for e in existing_activities):
+            workouts_skipped += 1
+            continue
+        raw_type = str(wr["activity_type"] or "other").lower()
+        mapped = workout_map.get(raw_type, "other_workout")
+        wdata = {"source": "mi-fitness", "mi_activity_type": raw_type}
+        for key, out_key in (
+            ("duration_minutes", "duration_minutes"),
+            ("distance_m", "distance_m"),
+            ("calories_kcal", "calories_kcal"),
+            ("avg_heart_rate_bpm", "avg_heart_rate_bpm"),
+            ("max_heart_rate_bpm", "max_heart_rate_bpm"),
+            ("total_steps", "total_steps"),
+        ):
+            val = wr[key]
+            if val is not None:
+                wdata[out_key] = val
+        payload = {
+            "activity_type": mapped,
+            "start_time": utc_z(start),
+            "title": f"小米运动：{raw_type}",
+            "data": wdata,
+        }
+        if end is not None:
+            payload["end_time"] = utc_z(end)
+        status, body = http_json("POST", "/activities", payload)
+        if 200 <= status < 300:
+            workouts_imported += 1
+            existing_activities.append({"start": start_ts, "type": mapped, "title": payload["title"]})
+        elif status == 400:
+            # Already-existing same instant or unknown type: count as failed but keep the rest of sync.
+            workouts_failed += 1
+            workout_errors.append(str(body)[:160])
+        else:
+            workouts_failed += 1
+            workout_errors.append(f"HTTP {status}")
+
+    # Abnormal heart beat events -> catalog health activity type.
+    abnormal_rows = cur.execute(
+        "SELECT event_id, start_at, end_at, duration_seconds FROM abnormal_heart_beat_events "
+        "WHERE user_id = ? AND substr(start_at,1,10) >= ? AND substr(start_at,1,10) <= ? ORDER BY start_at",
+        (uid, start_iso, end_iso),
+    ).fetchall()
+    abnormal_imported = 0
+    for ar in abnormal_rows:
+        try:
+            start = iso_with_tz(ar["start_at"])
+            end = iso_with_tz(ar["end_at"]) if ar["end_at"] else None
+        except Exception:
+            continue
+        start_ts = start.timestamp()
+        if any(abs(start_ts - e["start"]) <= 120 and e["type"] == "rapid_pounding_or_fluttering_heartbeat" for e in existing_activities):
+            continue
+        payload = {
+            "activity_type": "rapid_pounding_or_fluttering_heartbeat",
+            "start_time": utc_z(start),
+            "title": "小米健康：异常心率",
+            "data": {
+                "source": "mi-fitness",
+                "event_id": ar["event_id"],
+                "duration_seconds": ar["duration_seconds"],
+            },
+        }
+        if end is not None:
+            payload["end_time"] = utc_z(end)
+        status, body = http_json("POST", "/activities", payload)
+        if 200 <= status < 300:
+            abnormal_imported += 1
+            existing_activities.append({"start": start_ts, "type": "rapid_pounding_or_fluttering_heartbeat", "title": payload["title"]})
 
     summary = {
         "success": True,
@@ -314,9 +459,15 @@ def main() -> None:
             "resting_heart_rate": sum(1 for x in point_items if x["metric"] == "resting_heart_rate"),
             "spo2": sum(1 for x in point_items if x["metric"] == "spo2"),
             "stress_level": sum(1 for x in point_items if x["metric"] == "stress_level"),
+            "body_measurements": body_metrics,
         },
         "sleep_imported": sleep_imported,
         "sleep_skipped": sleep_skipped,
+        "workouts_imported": workouts_imported,
+        "workouts_skipped": workouts_skipped,
+        "workouts_failed": workouts_failed,
+        "workout_errors": workout_errors[:3],
+        "abnormal_heart_beat_imported": abnormal_imported,
         "bridge": cli_summary,
     }
     print(json.dumps(summary, ensure_ascii=False))
