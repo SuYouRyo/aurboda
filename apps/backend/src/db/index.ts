@@ -320,6 +320,8 @@ export {
   getNamedLocations,
   hasLocations,
   insertDetectedLocation,
+  getLocationStays,
+  insertLocationStay,
   insertLocation,
   insertLocations,
   insertNamedLocation,

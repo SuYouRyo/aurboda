@@ -158,6 +158,8 @@ export const tableCreationOrder = [
   'locations_indexes',
   'places',
   'places_indexes',
+  'location_stays',
+  'location_stays_indexes',
   'named_locations',
   'named_locations_indexes',
   'detected_locations',

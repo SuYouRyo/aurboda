@@ -427,6 +427,99 @@ export const deleteDetectedLocation = async (user: string, id: string): Promise<
   return (result.rowCount ?? 0) > 0
 }
 
+export interface LocationStayInput {
+  client_id: number
+  algorithm_version: string
+  latitude: number
+  longitude: number
+  start_time: Date
+  end_time: Date
+  place_kind: string
+}
+
+export interface LocationStayRow extends LocationStayInput {
+  id: string
+  created_at: Date
+}
+
+export const insertLocationStay = async (
+  user: string,
+  stay: LocationStayInput,
+): Promise<LocationStayRow> => {
+  const result = await query(
+    user,
+    `INSERT INTO location_stays
+       (client_id, algorithm_version, latitude, longitude, start_time, end_time, place_kind)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (client_id, algorithm_version) DO UPDATE
+       SET latitude = EXCLUDED.latitude,
+           longitude = EXCLUDED.longitude,
+           start_time = EXCLUDED.start_time,
+           end_time = EXCLUDED.end_time,
+           place_kind = EXCLUDED.place_kind
+     RETURNING id, client_id, algorithm_version, latitude, longitude, start_time, end_time, place_kind, created_at`,
+    [
+      stay.client_id,
+      stay.algorithm_version,
+      stay.latitude,
+      stay.longitude,
+      stay.start_time,
+      stay.end_time,
+      stay.place_kind,
+    ],
+  )
+  const row = result.rows[0] as Record<string, unknown>
+  return {
+    algorithm_version: String(row.algorithm_version),
+    client_id: Number(row.client_id),
+    created_at: row.created_at as Date,
+    end_time: row.end_time as Date,
+    id: String(row.id),
+    latitude: Number(row.latitude),
+    longitude: Number(row.longitude),
+    place_kind: String(row.place_kind),
+    start_time: row.start_time as Date,
+  }
+}
+
+export const getLocationStays = async (
+  user: string,
+  start?: Date,
+  end?: Date,
+): Promise<LocationStayRow[]> => {
+  const params: unknown[] = []
+  const clauses: string[] = []
+  if (start) {
+    params.push(start)
+    clauses.push(`start_time >= $${params.length}`)
+  }
+  if (end) {
+    params.push(end)
+    clauses.push(`end_time <= $${params.length}`)
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+  const result = await query(
+    user,
+    `SELECT id, client_id, algorithm_version, latitude, longitude, start_time, end_time, place_kind, created_at
+     FROM location_stays ${where} ORDER BY start_time DESC LIMIT 500`,
+    params,
+  )
+  return result.rows.map((raw) => {
+    const row = raw as Record<string, unknown>
+    return {
+      algorithm_version: String(row.algorithm_version),
+      client_id: Number(row.client_id),
+      created_at: row.created_at as Date,
+      end_time: row.end_time as Date,
+      id: String(row.id),
+      latitude: Number(row.latitude),
+      longitude: Number(row.longitude),
+      place_kind: String(row.place_kind),
+      start_time: row.start_time as Date,
+    }
+  })
+}
+
 export const getDetectedLocationsNeedingGeocode = async (user: string): Promise<DetectedLocation[]> => {
   const result = await query(
     user,

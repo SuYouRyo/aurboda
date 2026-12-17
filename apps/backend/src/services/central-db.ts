@@ -111,6 +111,7 @@ import {
 } from './devices.ts'
 import {
   createSharingApi,
+  CREATE_SHARE_EVENTS_TABLE,
   CREATE_SHARE_GRANTS_TABLE,
   CREATE_SHARE_INVITATIONS_TABLE,
   CREATE_SHARING_INDEXES,
@@ -616,6 +617,7 @@ export const createCentralDb = (deps: CentralDbDeps): CentralDb => {
 
       await client.query(CREATE_SHARE_INVITATIONS_TABLE)
       await client.query(CREATE_SHARE_GRANTS_TABLE)
+      await client.query(CREATE_SHARE_EVENTS_TABLE)
       for (const stmt of CREATE_SHARING_INDEXES) await client.query(stmt)
 
       await client.query(CREATE_INVITATION_KEYS_TABLE)
