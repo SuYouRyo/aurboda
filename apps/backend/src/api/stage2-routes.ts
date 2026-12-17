@@ -27,6 +27,8 @@ declare global {
   }
 }
 import { DEVICE_DOMAINS } from '../services/devices.ts'
+import type { SharingApi } from '../services/sharing.ts'
+import { createSharingRouter } from './sharing-routes.ts'
 
 /**
  * The subset of CentralDb this router needs. Declared structurally so the router
@@ -47,6 +49,7 @@ export interface Stage2CentralDb {
   ) => Promise<{ ok: boolean; reason?: string; device?: unknown }>
   listDevices: (username: string) => Promise<unknown[]>
   setDeviceGrant: (username: string, deviceId: string, domain: string, granted: boolean) => Promise<unknown>
+  sharing?: SharingApi
 }
 
 export interface Stage2Deps {
@@ -60,6 +63,8 @@ export interface Stage2Deps {
    * without a database; production passes db/locations.ts#insertLocation.
    */
   insertLocation?: (user: string, location: Stage2LocationInput) => Promise<void>
+  /** Optional account existence check for share invitations. */
+  userExists?: (username: string) => Promise<boolean>
 }
 
 /** The fields the Bearer location write accepts. Mirrors the OwnTracks body. */
@@ -82,6 +87,7 @@ export const registerStage2Routes = ({
   centralDb,
   unauthorized,
   insertLocation,
+  userExists,
 }: Stage2Deps): void => {
   const router: TypedRouter = typedRouter()
 
@@ -289,4 +295,5 @@ export const registerStage2Routes = ({
   )
 
   httpd.use(router as unknown as Express)
+  httpd.use(createSharingRouter({ authMiddleware, sharing: centralDb.sharing, userExists }) as unknown as Express)
 }
