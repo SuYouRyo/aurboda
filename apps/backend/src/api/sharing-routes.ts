@@ -10,6 +10,7 @@
 import type { AnyMiddleware, TypedRouter } from '../typed-router.ts'
 import type { ShareEvent, ShareGrant, ShareInvitation, SharingApi, SharingOutcome } from '../services/sharing.ts'
 
+import { query } from '../db/connection.ts'
 import { isValidUsername } from '../services/account-signup.ts'
 import {
   DEFAULT_HISTORY_DAYS,
@@ -355,6 +356,120 @@ export const createSharingRouter = ({ authMiddleware, sharing, userExists }: Sha
           return
         }
         res.json({ event: serializeEvent(outcome.value), success: true })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
+
+  /**
+   * 授权摘要：被授权方读取授权方在授权域与历史窗口内的真实汇总。
+   * 只返回聚合数字（不返回原始记录），且只覆盖 grant.domains 里包含的域；
+   * 没有数据的指标返回 null 而不是 0，由客户端如实显示空态。
+   */
+  router.get<Record<string, string>, Record<string, unknown>>(
+    '/sharing/summary/:owner',
+    authMiddleware,
+    async (req, res, next) => {
+      if (!sharing) return unavailable(res)
+      try {
+        const owner = String(req.params.owner ?? '').trim()
+        const me = req.user ?? ''
+        if (!isValidUsername(owner) || owner === me) {
+          res.status(400).json({ error: 'invalid owner', success: false })
+          return
+        }
+        const grant = await sharing.getActiveGrant(owner, me)
+        if (!grant) {
+          res.status(403).json({ error: 'no_active_grant', success: false })
+          return
+        }
+        const since = new Date(Date.now() - grant.history_days * 24 * 60 * 60 * 1000)
+        let location: Record<string, unknown> | null = null
+        let health: Record<string, unknown> | null = null
+        let appUsage: Record<string, unknown> | null = null
+
+        if (grant.domains.includes('location')) {
+          const { rows } = await query(
+            owner,
+            `SELECT count(*)::int AS stays,
+                    coalesce(sum(extract(epoch FROM (end_time - start_time))), 0)::bigint AS stay_seconds,
+                    max(end_time) AS last_at
+               FROM location_stays
+              WHERE start_time >= $1`,
+            [since],
+          )
+          const row = rows[0] ?? {}
+          location = {
+            last_at: row.last_at ? new Date(row.last_at as string).toISOString() : null,
+            stay_seconds: Number(row.stay_seconds ?? 0),
+            stays: Number(row.stays ?? 0),
+          }
+        }
+
+        if (grant.domains.includes('health')) {
+          const { rows } = await query(
+            owner,
+            `SELECT metric,
+                    count(*)::int AS samples,
+                    count(DISTINCT (time AT TIME ZONE 'Asia/Shanghai')::date)::int AS days_with_data,
+                    avg(value)::float8 AS avg_value,
+                    min(value)::float8 AS min_value,
+                    max(value)::float8 AS max_value,
+                    max(time) AS last_at
+               FROM time_series
+              WHERE metric = ANY($1)
+                AND time >= $2
+                AND deleted_at IS NULL
+              GROUP BY metric
+              ORDER BY metric`,
+            [['steps', 'heart_rate', 'calories_active'], since],
+          )
+          const metrics = (rows as Record<string, unknown>[]).map((r) => ({
+            avg_value: Number(r.avg_value ?? 0),
+            days_with_data: Number(r.days_with_data ?? 0),
+            last_at: r.last_at ? new Date(r.last_at as string).toISOString() : null,
+            max_value: Number(r.max_value ?? 0),
+            metric: String(r.metric),
+            min_value: Number(r.min_value ?? 0),
+            samples: Number(r.samples ?? 0),
+          }))
+          const latest = metrics.reduce<string | null>((acc, m) => {
+            if (!m.last_at) return acc
+            return !acc || m.last_at > acc ? m.last_at : acc
+          }, null)
+          health = { last_at: latest, metrics }
+        }
+
+        if (grant.domains.includes('app_usage')) {
+          const { rows } = await query(
+            owner,
+            `SELECT count(DISTINCT nullif(coalesce(title, ''), ''))::int AS apps,
+                    coalesce(sum(duration_sec), 0)::bigint AS seconds,
+                    max(end_time) AS last_at
+               FROM productivity
+              WHERE start_time >= $1
+                AND deleted_at IS NULL`,
+            [since],
+          )
+          const row = rows[0] ?? {}
+          appUsage = {
+            apps: Number(row.apps ?? 0),
+            last_at: row.last_at ? new Date(row.last_at as string).toISOString() : null,
+            seconds: Number(row.seconds ?? 0),
+          }
+        }
+
+        res.json({
+          app_usage: appUsage,
+          domains: grant.domains,
+          granted_at: grant.created_at.toISOString(),
+          health,
+          history_days: grant.history_days,
+          location,
+          owner,
+          success: true,
+        })
       } catch (err) {
         next(err)
       }
