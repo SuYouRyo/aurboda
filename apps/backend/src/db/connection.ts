@@ -19,6 +19,9 @@ export const USER_DB_PREFIX = 'aurboda_'
 /** `LIKE` pattern matching every per-user database; `\_` keeps the underscore literal, not a wildcard. */
 export const USER_DB_LIKE_PATTERN = `${USER_DB_PREFIX.replaceAll('_', '\\_')}%`
 
+/** Marker on real per-user databases; fixtures/tests must never carry it. */
+export const USER_DB_MARKER = 'aurboda:user'
+
 export const userDbName = (user: string) => `${USER_DB_PREFIX}${user}`
 
 /**
@@ -233,6 +236,7 @@ export const makeNewUserDb = async (adminClient: Client, user: string, password:
   await createUserRole(adminClient, user, password)
   await query(adminClient, format('GRANT %I TO %I', user, process.env.PGUSER))
   await query(adminClient, format('CREATE DATABASE %I OWNER %I', database, user))
+  await query(adminClient, format('COMMENT ON DATABASE %I IS %L', database, USER_DB_MARKER))
 
   // Connect to the new database to create PostGIS extension (requires superuser privileges)
   // We need a separate connection because CREATE EXTENSION operates on the current database
@@ -295,8 +299,14 @@ export const dropUserDb = async (adminClient: Client, user: string) => {
 export const listUserNames = async (client: Client): Promise<string[]> => {
   const result = await query<{ datname: string }>(
     client,
-    `SELECT datname FROM pg_database WHERE datname LIKE $1 ORDER BY datname`,
-    [USER_DB_LIKE_PATTERN],
+    `SELECT d.datname
+       FROM pg_database d
+       JOIN pg_shdescription s
+         ON s.objoid = d.oid AND s.classoid = 'pg_database'::regclass
+      WHERE d.datname LIKE $1
+        AND s.description = $2
+      ORDER BY d.datname`,
+    [USER_DB_LIKE_PATTERN, USER_DB_MARKER],
   )
   return result.rows.map((row) => row.datname.slice(USER_DB_PREFIX.length))
 }
