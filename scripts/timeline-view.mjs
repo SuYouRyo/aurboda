@@ -25,13 +25,15 @@ const bucketStart = new Date(`${start}T00:00:00+08:00`).toISOString()
 const bucketEnd = new Date(`${end}T23:59:59+08:00`).toISOString()
 
 const [buck, debt, acts] = await Promise.all([
-  get(`/metrics/bucketed?start=${encodeURIComponent(bucketStart)}&end=${encodeURIComponent(bucketEnd)}&bucket=1d&metrics=steps,spo2,stress_level,resting_heart_rate&tz=${encodeURIComponent(tz)}`),
+  get(
+    `/metrics/bucketed?start=${encodeURIComponent(bucketStart)}&end=${encodeURIComponent(bucketEnd)}&bucket=1d&metrics=steps,spo2,stress_level,resting_heart_rate&tz=${encodeURIComponent(tz)}`,
+  ),
   get(`/sleep-debt?start=${start}&end=${end}&tz=${encodeURIComponent(tz)}`),
   get(`/activities?start=${encodeURIComponent(bucketStart)}&end=${encodeURIComponent(bucketEnd)}`),
 ])
 if (!buck.success || !debt.success) throw new Error('upstream read failed')
 
-const avg = (m, ms) => (m in ms ? ms[m].avg ?? null : null)
+const avg = (m, ms) => (m in ms ? (ms[m].avg ?? null) : null)
 const lines = new Map()
 const row = (date) => {
   if (!lines.has(date)) lines.set(date, { date, metrics: {}, sleep: null, activities: [] })

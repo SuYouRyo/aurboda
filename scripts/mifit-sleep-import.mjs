@@ -20,10 +20,16 @@ import { readFileSync } from 'node:fs'
 const url = process.env.AURBODA_URL || 'http://127.0.0.1:3900'
 const token = readFileSync(process.env.TOKEN_FILE || '/tmp/aurboda-fituser.token', 'utf8').trim()
 const inPath = process.argv[2]
-if (!inPath) { console.error('usage: node mifit-sleep-import.mjs <sleep.json>'); process.exit(2) }
+if (!inPath) {
+  console.error('usage: node mifit-sleep-import.mjs <sleep.json>')
+  process.exit(2)
+}
 
 const sessions = JSON.parse(readFileSync(inPath, 'utf8'))
-if (!Array.isArray(sessions)) { console.error('input must be a sleep session array'); process.exit(2) }
+if (!Array.isArray(sessions)) {
+  console.error('input must be a sleep session array')
+  process.exit(2)
+}
 
 const results = []
 for (const s of sessions) {
@@ -33,7 +39,11 @@ for (const s of sessions) {
     body: JSON.stringify(s),
   })
   let body
-  try { body = await r.json() } catch { body = await r.text() }
+  try {
+    body = await r.json()
+  } catch {
+    body = await r.text()
+  }
   results.push({ start: s.start_time, status: r.status, ok: r.ok, body })
 }
 console.log(JSON.stringify(results, null, 2))

@@ -19,11 +19,17 @@ import { readFileSync } from 'node:fs'
 const url = process.env.AURBODA_URL || 'http://127.0.0.1:3900'
 const token = readFileSync(process.env.TOKEN_FILE || '/tmp/aurboda-fituser.token', 'utf8').trim()
 const inPath = process.argv[2]
-if (!inPath) { console.error('usage: node mifit-import.mjs <daily-summary.json>'); process.exit(2) }
+if (!inPath) {
+  console.error('usage: node mifit-import.mjs <daily-summary.json>')
+  process.exit(2)
+}
 
 const parsed = JSON.parse(readFileSync(inPath, 'utf8'))
 const summaries = Array.isArray(parsed) ? parsed : (parsed.summaries ?? parsed.data?.summaries)
-if (!Array.isArray(summaries)) { console.error('input must be a daily-summary array'); process.exit(2) }
+if (!Array.isArray(summaries)) {
+  console.error('input must be a daily-summary array')
+  process.exit(2)
+}
 
 // Cumulative metrics: omit per-item source so the body-level source applies.
 // Aurboda restricts these to source aurboda / health_connect_aggregate.
@@ -63,6 +69,16 @@ async function post(source, data) {
 }
 
 const results = []
-results.push({ group: 'cumulative', source: 'aurboda', count: cumItems.length, ...(await post('aurboda', cumItems)) })
-results.push({ group: 'point', source: 'mi-fitness', count: pointItems.length, ...(await post('mi-fitness', pointItems)) })
+results.push({
+  group: 'cumulative',
+  source: 'aurboda',
+  count: cumItems.length,
+  ...(await post('aurboda', cumItems)),
+})
+results.push({
+  group: 'point',
+  source: 'mi-fitness',
+  count: pointItems.length,
+  ...(await post('mi-fitness', pointItems)),
+})
 console.log(JSON.stringify(results, null, 2))

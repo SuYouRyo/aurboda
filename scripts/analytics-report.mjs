@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs'
 const url = process.env.AURBODA_URL || 'http://127.0.0.1:3900'
 const token = readFileSync(process.env.TOKEN_FILE || '/tmp/aurboda-fituser.token', 'utf8').trim()
 const START = process.env.START || '2026-10-15T16:00:00.000Z' // 10-16 00:00 +08
-const END = process.env.END || '2026-11-21T16:00:00.000Z'      // 11-21 00:00 +08
+const END = process.env.END || '2026-11-21T16:00:00.000Z' // 11-21 00:00 +08
 const METRICS = (process.env.METRICS || 'steps,heart_rate,stress_level,calories_active').split(',')
 
 async function get(path) {
@@ -27,25 +27,35 @@ async function get(path) {
 }
 const enc = encodeURIComponent
 const periodUrl = (s, e, m) => `/period-summary?start=${enc(s)}&end=${enc(e)}&metrics=${enc(m)}`
-const bucketUrl = (s, e, m) => `/metrics/bucketed?start=${enc(s)}&end=${enc(e)}&bucket=1d&metrics=${enc(m)}&tz=Asia%2FShanghai`
+const bucketUrl = (s, e, m) =>
+  `/metrics/bucketed?start=${enc(s)}&end=${enc(e)}&bucket=1d&metrics=${enc(m)}&tz=Asia%2FShanghai`
 
 function pearson(a, b) {
   const n = a.length
   if (n !== b.length || n < 3) return null
   const ma = a.reduce((s, x) => s + x, 0) / n
   const mb = b.reduce((s, x) => s + x, 0) / n
-  let num = 0, da = 0, db = 0
+  let num = 0,
+    da = 0,
+    db = 0
   for (let i = 0; i < n; i++) {
-    const x = a[i] - ma, y = b[i] - mb
-    num += x * y; da += x * x; db += y * y
+    const x = a[i] - ma,
+      y = b[i] - mb
+    num += x * y
+    da += x * x
+    db += y * y
   }
   return da && db ? num / Math.sqrt(da * db) : null
 }
 // 仅取两指标同日都有值的日期对，避免缺日错位
 function paired(m1, m2) {
-  const a = [], b = []
+  const a = [],
+    b = []
   for (const d of Object.values(byDate)) {
-    if (d[m1] != null && d[m2] != null) { a.push(d[m1]); b.push(d[m2]) }
+    if (d[m1] != null && d[m2] != null) {
+      a.push(d[m1])
+      b.push(d[m2])
+    }
   }
   return { a, b }
 }
@@ -75,9 +85,11 @@ lines.push('## 1. 周期统计（服务端线性回归 / 异常识别）')
 lines.push('')
 lines.push('| 指标 | 均值 | 标准差 | 最小 | 最大 | 样本数 | 完整度 | 日趋势 | 异常点 |')
 lines.push('|---|---|---|---|---|---|---|---|---|')
-for (const m of (summary.metrics || [])) {
-  const out = (m.outliers || []).map(o => `${o.type}=${o.value}`).join(', ') || '—'
-  lines.push(`| ${m.metric} | ${m.avg} ${m.unit} | ${m.stddev} | ${m.min} | ${m.max} | ${m.count} | ${m.completeness_percent}% | ${m.trend_per_day ?? '—'}/day | ${out} |`)
+for (const m of summary.metrics || []) {
+  const out = (m.outliers || []).map((o) => `${o.type}=${o.value}`).join(', ') || '—'
+  lines.push(
+    `| ${m.metric} | ${m.avg} ${m.unit} | ${m.stddev} | ${m.min} | ${m.max} | ${m.count} | ${m.completeness_percent}% | ${m.trend_per_day ?? '—'}/day | ${out} |`,
+  )
 }
 lines.push('')
 lines.push('## 2. 跨指标关联（Pearson r，客户端基于真实日序列计算）')
@@ -96,8 +108,12 @@ for (let i = 0; i < METRICS.length; i++) {
 lines.push('')
 lines.push('## 3. 可追溯依据')
 lines.push('')
-lines.push('- 统计/趋势/异常/环比全部来自服务端 `/period-summary`，非客户端臆算；每个指标带 `count` 与 `completeness_percent`，可回溯到原始数据点。')
-lines.push('- 关联分析基于 `/metrics/bucketed`（`bucket=1d`, `tz=Asia/Shanghai`）返回的真实日序列，客户端仅做 Pearson 计算。')
+lines.push(
+  '- 统计/趋势/异常/环比全部来自服务端 `/period-summary`，非客户端臆算；每个指标带 `count` 与 `completeness_percent`，可回溯到原始数据点。',
+)
+lines.push(
+  '- 关联分析基于 `/metrics/bucketed`（`bucket=1d`, `tz=Asia/Shanghai`）返回的真实日序列，客户端仅做 Pearson 计算。',
+)
 lines.push('- 完整度 < 100% 的指标表示该窗口内有缺日，结论需按 `count` 审慎解读。')
 
 console.log(lines.join('\n'))
