@@ -17,8 +17,7 @@ const makeDeps = (
 ): EnforcedInvitationDeps => ({
   centralDb: { getSignupMode: async () => mode },
   invitationAuth: {
-    validateInvitationToken: () =>
-      opts.legacy ?? { valid: false },
+    validateInvitationToken: () => opts.legacy ?? { valid: false },
   },
   invitationKeys: {
     checkInvitationKey: async () => (opts.keyCheck ?? { ok: false }) as never,
@@ -106,7 +105,10 @@ describe('Invitation enforcement gate', () => {
 
   test('a stateful key is never accepted just because a legacy validator would pass it', async () => {
     // The validator is told to accept everything; only the key store may decide.
-    const deps = makeDeps('invite_only', { keyCheck: { ok: false, reason: 'unknown' }, legacy: { valid: true } })
+    const deps = makeDeps('invite_only', {
+      keyCheck: { ok: false, reason: 'unknown' },
+      legacy: { valid: true },
+    })
     const out = await checkInvitation(deps, 'invk_unknown')
     expect(out.ok).toBe(false)
   })

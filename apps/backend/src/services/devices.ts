@@ -77,7 +77,12 @@ export interface DeviceApi {
     opts?: { label?: string | null; platform?: string | null },
   ) => Promise<DeviceOutcome>
   /** Grant (granted=true) or revoke (granted=false) one data domain for a device. */
-  setDeviceGrant: (username: string, deviceId: string, domain: string, granted: boolean) => Promise<DeviceOutcome>
+  setDeviceGrant: (
+    username: string,
+    deviceId: string,
+    domain: string,
+    granted: boolean,
+  ) => Promise<DeviceOutcome>
   /** Soft-revoke a device: all its grants stop counting. */
   revokeDevice: (username: string, deviceId: string) => Promise<boolean>
   /** List a user's devices, newest activity first. */
@@ -138,10 +143,10 @@ export const createDeviceApi = (getClient: () => Promise<Queryable>): DeviceApi 
       return { ok: false, reason: 'invalid_domain' }
     }
     const client = await getClient()
-    const { rows: dev } = await client.query(
-      'SELECT * FROM devices WHERE username = $1 AND device_id = $2',
-      [username, deviceId],
-    )
+    const { rows: dev } = await client.query('SELECT * FROM devices WHERE username = $1 AND device_id = $2', [
+      username,
+      deviceId,
+    ])
     if (dev.length === 0) return { ok: false, reason: 'not_found' }
     const deviceRow = dev[0]
     if (deviceRow.revoked_at) return { ok: false, reason: 'revoked' }
@@ -178,10 +183,10 @@ export const createDeviceApi = (getClient: () => Promise<Queryable>): DeviceApi 
 
   const getDevice: DeviceApi['getDevice'] = async (username, deviceId) => {
     const client = await getClient()
-    const { rows } = await client.query(
-      'SELECT * FROM devices WHERE username = $1 AND device_id = $2',
-      [username, deviceId],
-    )
+    const { rows } = await client.query('SELECT * FROM devices WHERE username = $1 AND device_id = $2', [
+      username,
+      deviceId,
+    ])
     return rows.length === 0 ? null : toDevice(client, rows[0])
   }
 
@@ -209,5 +214,13 @@ export const createDeviceApi = (getClient: () => Promise<Queryable>): DeviceApi 
     }
   }
 
-  return { getDevice, isDeviceGranted, listDevices, registerDevice, revokeDevice, setDeviceGrant, touchDevice }
+  return {
+    getDevice,
+    isDeviceGranted,
+    listDevices,
+    registerDevice,
+    revokeDevice,
+    setDeviceGrant,
+    touchDevice,
+  }
 }

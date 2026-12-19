@@ -26,9 +26,16 @@ const buildApp = (sharing: unknown, userExists?: (u: string) => Promise<boolean>
   const app = express()
   app.use(express.json())
   app.use(createSharingRouter({ authMiddleware, sharing: sharing as never, userExists }) as never)
-  app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    res.status(err.status ?? 500).json({ error: err.message, success: false })
-  })
+  app.use(
+    (
+      err: Error & { status?: number },
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      res.status(err.status ?? 500).json({ error: err.message, success: false })
+    },
+  )
   return { app, auth }
 }
 
@@ -49,10 +56,17 @@ const invitation = (overrides: Record<string, unknown> = {}) => ({
 describe('Sharing routes', () => {
   test('GET /sharing/domains lists the four shareable domains', async () => {
     const { app, auth } = buildApp({})
-    const res = await supertest(app).get('/sharing/domains').set('Authorization', `Bearer ${auth.createToken('alice')}`)
+    const res = await supertest(app)
+      .get('/sharing/domains')
+      .set('Authorization', `Bearer ${auth.createToken('alice')}`)
     expect(res.status).toBe(200)
     expect(res.body.success).toBe(true)
-    expect(res.body.domains.map((d: { id: string }) => d.id)).toEqual(['location', 'health', 'app_usage', 'events'])
+    expect(res.body.domains.map((d: { id: string }) => d.id)).toEqual([
+      'location',
+      'health',
+      'app_usage',
+      'events',
+    ])
   })
 
   test('without a token the sharing API is refused', async () => {
@@ -66,7 +80,9 @@ describe('Sharing routes', () => {
       listInvitations: async () => ({ incoming: [invitation()], outgoing: [] }),
     }
     const { app, auth } = buildApp(sharing)
-    const res = await supertest(app).get('/sharing/invitations').set('Authorization', `Bearer ${auth.createToken('bob')}`)
+    const res = await supertest(app)
+      .get('/sharing/invitations')
+      .set('Authorization', `Bearer ${auth.createToken('bob')}`)
     expect(res.status).toBe(200)
     expect(res.body.incoming[0].created_at).toBe('2026-12-17T01:00:00.000Z')
     expect(res.body.outgoing).toEqual([])
@@ -171,7 +187,9 @@ describe('Sharing routes', () => {
         grantee === 'bob' ? { ok: true, value: created } : { ok: false, reason: 'forbidden' },
       listEvents: async () => ({ received: [created], sent: [] }),
       markEventRead: async (_id: string, user: string) =>
-        user === 'bob' ? { ok: true, value: { ...created, read_at: new Date('2026-12-17T03:05:00.000Z') } } : { ok: false, reason: 'forbidden' },
+        user === 'bob'
+          ? { ok: true, value: { ...created, read_at: new Date('2026-12-17T03:05:00.000Z') } }
+          : { ok: false, reason: 'forbidden' },
     }
     const { app, auth } = buildApp(sharing)
     const alice = auth.createToken('alice')
@@ -201,7 +219,10 @@ describe('Sharing routes', () => {
     expect(list.body.received[0].id).toBe('9')
     expect(list.body.sent).toEqual([])
 
-    const read = await supertest(app).post('/sharing/events/9/read').set('Authorization', `Bearer ${bob}`).send({})
+    const read = await supertest(app)
+      .post('/sharing/events/9/read')
+      .set('Authorization', `Bearer ${bob}`)
+      .send({})
     expect(read.status).toBe(200)
     expect(read.body.event.read_at).toBe('2026-12-17T03:05:00.000Z')
   })
@@ -225,7 +246,10 @@ describe('Sharing routes', () => {
     }
     const { app, auth } = buildApp(sharing)
     const alice = auth.createToken('alice')
-    const empty = await supertest(app).patch('/sharing/grants/2').set('Authorization', `Bearer ${alice}`).send({})
+    const empty = await supertest(app)
+      .patch('/sharing/grants/2')
+      .set('Authorization', `Bearer ${alice}`)
+      .send({})
     expect(empty.status).toBe(400)
     const ok = await supertest(app)
       .patch('/sharing/grants/2')

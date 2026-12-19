@@ -21,6 +21,7 @@ import { dirname } from 'node:path'
 import { promisify } from 'node:util'
 
 import type { AnyMiddleware, TypedRouter } from '../typed-router.ts'
+
 import { typedRouter } from '../typed-router.ts'
 
 const execFileAsync = promisify(execFile)
@@ -43,7 +44,8 @@ interface XiaomiBinding {
   last_error?: string | null
 }
 
-const DEFAULT_SCRIPT = process.env.XIAOMI_HEALTH_SYNC_SCRIPT || '/root/aurboda-deploy/scripts/xiaomi-health-sync.py'
+const DEFAULT_SCRIPT =
+  process.env.XIAOMI_HEALTH_SYNC_SCRIPT || '/root/aurboda-deploy/scripts/xiaomi-health-sync.py'
 const BINDINGS_FILE = process.env.XIAOMI_BINDINGS_FILE || '/root/aurboda-deploy/data/xiaomi-bindings.json'
 const BRIDGE_URL = (process.env.XIAOMI_BRIDGE_URL || 'http://127.0.0.1:8321').replace(/\/+$/, '')
 const BRIDGE_ADMIN_KEY = process.env.XIAOMI_BRIDGE_ADMIN_KEY || ''
@@ -140,7 +142,10 @@ const runScript = async (
 const errorDetail = (err: unknown): Record<string, unknown> | null => {
   const e = err as { stdout?: string; stderr?: string; message?: string; killed?: boolean; signal?: string }
   const text = [e.stdout, e.stderr].filter(Boolean).join('\n')
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!
     if (line.startsWith('{') && line.endsWith('}')) {
@@ -173,7 +178,10 @@ export const createXiaomiHealthRouter = ({
 }: XiaomiHealthRouteDeps): TypedRouter => {
   const router = typedRouter()
 
-  const statusHandler = (req: { user?: string }, res: { json: (b: Record<string, unknown>) => unknown }): void => {
+  const statusHandler = (
+    req: { user?: string },
+    res: { json: (b: Record<string, unknown>) => unknown },
+  ): void => {
     const bindings = loadBindings()
     const b = req.user ? bindings[req.user] : undefined
     const bridgeAvailable = Boolean(scriptRunner) || existsSync(scriptPath)
@@ -185,8 +193,16 @@ export const createXiaomiHealthRouter = ({
     })
   }
 
-  router.get<Record<string, never>, Record<string, unknown>>('/health/xiaomi/status', authMiddleware, statusHandler)
-  router.get<Record<string, never>, Record<string, unknown>>('/health/xiaomi/binding', authMiddleware, statusHandler)
+  router.get<Record<string, never>, Record<string, unknown>>(
+    '/health/xiaomi/status',
+    authMiddleware,
+    statusHandler,
+  )
+  router.get<Record<string, never>, Record<string, unknown>>(
+    '/health/xiaomi/binding',
+    authMiddleware,
+    statusHandler,
+  )
 
   router.post<Record<string, never>, Record<string, unknown>>(
     '/health/xiaomi/binding/qr/start',
@@ -217,11 +233,13 @@ export const createXiaomiHealthRouter = ({
   router.get<Record<string, never>, Record<string, unknown>>(
     '/health/xiaomi/binding/qr/poll',
     authMiddleware,
+    // oxlint-disable-next-line eslint/complexity -- binding polling validates several state branches inline
     async (req, res) => {
       const username = req.user || ''
-      const token = typeof (req.query as Record<string, unknown>).token === 'string'
-        ? ((req.query as Record<string, unknown>).token as string)
-        : ''
+      const token =
+        typeof (req.query as Record<string, unknown>).token === 'string'
+          ? ((req.query as Record<string, unknown>).token as string)
+          : ''
       if (!token) {
         res.status(400).json({ error: 'missing token', success: false })
         return
@@ -321,6 +339,7 @@ export const createXiaomiHealthRouter = ({
   router.post<Record<string, never>, Record<string, unknown>>(
     '/health/xiaomi/sync',
     authMiddleware,
+    // oxlint-disable-next-line eslint/complexity -- staged sync route validates token, range and bindings inline
     async (req, res) => {
       const username = req.user || ''
       const authHeader = req.headers.authorization || ''
@@ -331,7 +350,10 @@ export const createXiaomiHealthRouter = ({
       }
       const body = (req.body ?? {}) as Record<string, unknown>
       const rawDays = body.days
-      const days = typeof rawDays === 'number' && Number.isFinite(rawDays) ? Math.max(1, Math.min(30, Math.round(rawDays))) : 7
+      const days =
+        typeof rawDays === 'number' && Number.isFinite(rawDays)
+          ? Math.max(1, Math.min(30, Math.round(rawDays)))
+          : 7
       const manual = body.manual === true
 
       const bindings = loadBindings()
@@ -361,7 +383,8 @@ export const createXiaomiHealthRouter = ({
         // First successful sync after binding pulls 30 days once; later syncs keep the requested window.
         const firstBackfill = binding.backfilled !== true
         const effectiveDays = firstBackfill ? Math.max(days, 30) : days
-        const runner = scriptRunner ?? ((t: string, b: XiaomiBinding, d: number) => runScript(t, b, d, scriptPath))
+        const runner =
+          scriptRunner ?? ((t: string, b: XiaomiBinding, d: number) => runScript(t, b, d, scriptPath))
         const summary = await runner(token, binding, effectiveDays)
         const ok = summary.success !== false
         if (ok) {
@@ -373,10 +396,13 @@ export const createXiaomiHealthRouter = ({
         }
         bindings[username] = binding
         saveBindings(bindings)
-        res.status(ok ? 200 : 502).json({ ...summary, success: ok, first_backfill: firstBackfill, ...bindingStatus(binding) })
+        res
+          .status(ok ? 200 : 502)
+          .json({ ...summary, success: ok, first_backfill: firstBackfill, ...bindingStatus(binding) })
       } catch (err) {
         const detail = errorDetail(err)
-        const message = (detail?.error as string | undefined) || (err instanceof Error ? err.message : 'Xiaomi sync failed')
+        const message =
+          (detail?.error as string | undefined) || (err instanceof Error ? err.message : 'Xiaomi sync failed')
         binding.last_error = message
         bindings[username] = binding
         saveBindings(bindings)

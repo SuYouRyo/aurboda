@@ -442,10 +442,7 @@ export interface LocationStayRow extends LocationStayInput {
   created_at: Date
 }
 
-export const insertLocationStay = async (
-  user: string,
-  stay: LocationStayInput,
-): Promise<LocationStayRow> => {
+export const insertLocationStay = async (user: string, stay: LocationStayInput): Promise<LocationStayRow> => {
   const result = await query(
     user,
     `INSERT INTO location_stays

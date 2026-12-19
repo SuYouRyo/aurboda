@@ -27,7 +27,11 @@ import {
   updateNamedLocationBodySchema,
 } from '@aurboda/api-spec'
 
-import { getDetectedLocations as getStoredDetectedLocations, getLocationStays, insertLocationStay } from '../db/index.ts'
+import {
+  getDetectedLocations as getStoredDetectedLocations,
+  getLocationStays,
+  insertLocationStay,
+} from '../db/index.ts'
 import {
   deleteNamedLocation,
   getDetectedLocations,
@@ -75,18 +79,18 @@ const parseStayRange = (
   return coordsOk && datesOk ? { end, latitude, longitude, start } : null
 }
 
-const parseDerivedStayInput = (
-  body: Record<string, unknown>,
-): DerivedStayInput | null => {
+const parseDerivedStayInput = (body: Record<string, unknown>): DerivedStayInput | null => {
   const clientId = Number(body.client_id)
   const range = parseStayRange(body)
   if (!Number.isFinite(clientId) || !range) return null
-  const algorithmVersion = typeof body.algorithm_version === 'string' && body.algorithm_version.trim()
-    ? body.algorithm_version.trim().slice(0, 32)
-    : 'stay-v1'
-  const placeKind = typeof body.place_kind === 'string' && body.place_kind.trim()
-    ? body.place_kind.trim().slice(0, 32)
-    : 'UNKNOWN'
+  const algorithmVersion =
+    typeof body.algorithm_version === 'string' && body.algorithm_version.trim()
+      ? body.algorithm_version.trim().slice(0, 32)
+      : 'stay-v1'
+  const placeKind =
+    typeof body.place_kind === 'string' && body.place_kind.trim()
+      ? body.place_kind.trim().slice(0, 32)
+      : 'UNKNOWN'
   return {
     algorithm_version: algorithmVersion,
     client_id: clientId,

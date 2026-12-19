@@ -22,13 +22,21 @@ function createTestApp() {
 }
 
 const toolsCall = (app: express.Express) =>
-  request(app).post('/mcp').set('Accept', 'application/json, text/event-stream')
+  request(app)
+    .post('/mcp')
+    .set('Accept', 'application/json, text/event-stream')
     .send({ id: 1, jsonrpc: '2.0', method: 'tools/list', params: {} })
 
 describe('身份伪造与跨用户越权（运行时）', () => {
-  beforeAll(async () => { await startTestDb() }, CONTAINER_TIMEOUT)
-  afterAll(async () => { await stopTestDb() })
-  beforeEach(async () => { await cleanTestDb() })
+  beforeAll(async () => {
+    await startTestDb()
+  }, CONTAINER_TIMEOUT)
+  afterAll(async () => {
+    await stopTestDb()
+  })
+  beforeEach(async () => {
+    await cleanTestDb()
+  })
 
   test('无 Authorization 头 → 401 拒绝', async () => {
     const res = await toolsCall(createTestApp())
@@ -36,8 +44,11 @@ describe('身份伪造与跨用户越权（运行时）', () => {
   })
 
   test('伪造 token（非本密钥签发）→ 401 拒绝', async () => {
-    const forged = Buffer.from('attacker').toString('base64') + '-' +
-      Buffer.from('000000000000000000000000').toString('base64') + '-' +
+    const forged =
+      Buffer.from('attacker').toString('base64') +
+      '-' +
+      Buffer.from('000000000000000000000000').toString('base64') +
+      '-' +
       Buffer.from('00000000000000000000000000000000').toString('base64')
     const res = await toolsCall(createTestApp()).set('Authorization', `Bearer ${forged}`)
     expect([401, 400]).toContain(res.status)

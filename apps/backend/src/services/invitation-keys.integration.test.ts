@@ -34,7 +34,10 @@ describe('Invitation keys integration', () => {
     for (const stmt of CREATE_INVITATION_KEYS_INDEXES) await client.query(stmt)
     // A real pool: consume() runs in a transaction and needs its own connection.
     pool = createRolePool({ connectionString: getTestConnectionUri(), max: 5 })
-    api = createInvitationKeyApi(async () => pool, (fn) => withTransaction(pool, fn) as never)
+    api = createInvitationKeyApi(
+      async () => pool,
+      (fn) => withTransaction(pool, fn) as never,
+    )
   }, CONTAINER_TIMEOUT)
 
   afterAll(async () => {
@@ -94,13 +97,21 @@ describe('Invitation keys integration', () => {
     const { key } = await api.issueInvitationKey('owner')
     // Two independent connections race for the same key.
     const other = createRolePool({ connectionString: getTestConnectionUri(), max: 5 })
-    const api2 = createInvitationKeyApi(async () => other, (fn) => withTransaction(other, fn) as never)
-    const results = await Promise.allSettled([api.consumeInvitationKey(key, 'alice'), api2.consumeInvitationKey(key, 'bob')])
+    const api2 = createInvitationKeyApi(
+      async () => other,
+      (fn) => withTransaction(other, fn) as never,
+    )
+    const results = await Promise.allSettled([
+      api.consumeInvitationKey(key, 'alice'),
+      api2.consumeInvitationKey(key, 'bob'),
+    ])
     await other.end()
 
     const okCount = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length
     expect(okCount).toBe(1)
-    const { rows } = await client.query('SELECT count(*)::int AS n FROM invitation_keys WHERE used_at IS NOT NULL')
+    const { rows } = await client.query(
+      'SELECT count(*)::int AS n FROM invitation_keys WHERE used_at IS NOT NULL',
+    )
     expect(rows[0].n).toBe(1)
   })
 

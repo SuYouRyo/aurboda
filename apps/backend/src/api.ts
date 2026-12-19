@@ -10,7 +10,6 @@ import type { ArticleMentionDeps } from './services/article-mentions.ts'
 
 import { unhandledErrorAudit } from './api/audit-body.ts'
 import { accountSignupDeps, isValidUsername, registerAuthRoutes } from './api/auth-routes.ts'
-import { registerStage2Routes } from './api/stage2-routes.ts'
 import { gateFederation } from './api/federation-gate.ts'
 import { createAdminMiddleware, createAuditLogMiddleware, createAuthMiddleware } from './api/middleware.ts'
 import { registerOAuthRoutes } from './api/oauth-routes.ts'
@@ -23,6 +22,7 @@ import {
 } from './api/rate-limit-middleware.ts'
 import { mountRestRouters, postChartDeps } from './api/rest-routes.ts'
 import { robotsNoindex } from './api/robots-header.ts'
+import { registerStage2Routes } from './api/stage2-routes.ts'
 import { mountSyncRouter } from './api/sync-setup.ts'
 import { createUsageMiddleware } from './api/usage-middleware.ts'
 import {
@@ -1124,8 +1124,6 @@ const main = async () => {
     invalidate: (username) => accountGate.invalidate(username),
     userExists: (username) => userExists(userDb, username),
   })
-
-
 
   // Lazy retro-enrichment (#996): entries ingested before structured enrichment
   // shipped (or whose ingest-time enrichment failed transiently) get one more

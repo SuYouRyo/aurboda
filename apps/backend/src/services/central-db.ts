@@ -110,14 +110,6 @@ import {
   type DeviceApi,
 } from './devices.ts'
 import {
-  createSharingApi,
-  CREATE_SHARE_EVENTS_TABLE,
-  CREATE_SHARE_GRANTS_TABLE,
-  CREATE_SHARE_INVITATIONS_TABLE,
-  CREATE_SHARING_INDEXES,
-  type SharingApi,
-} from './sharing.ts'
-import {
   createInvitationKeyApi,
   CREATE_INVITATION_KEYS_INDEXES,
   CREATE_INVITATION_KEYS_TABLE,
@@ -129,6 +121,14 @@ import {
   CREATE_REFRESH_TOKENS_TABLE,
   type RefreshTokenApi,
 } from './refresh-token.ts'
+import {
+  createSharingApi,
+  CREATE_SHARE_EVENTS_TABLE,
+  CREATE_SHARE_GRANTS_TABLE,
+  CREATE_SHARE_INVITATIONS_TABLE,
+  CREATE_SHARING_INDEXES,
+  type SharingApi,
+} from './sharing.ts'
 
 export type SignupMode = 'open' | 'invite_only' | 'closed'
 
@@ -567,6 +567,7 @@ export const createCentralDb = (deps: CentralDbDeps): CentralDb => {
       return result.rows[0].username
     },
 
+    // oxlint-disable-next-line eslint/complexity -- one statement per schema table; extracting hides the bootstrap order
     initializeCentralDb: async (initialSignupMode = 'open') => {
       const client = await getClient()
       await client.query(CREATE_SERVER_SETTINGS_TABLE)

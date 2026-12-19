@@ -15,8 +15,8 @@ import type { Express } from 'express'
 
 import type { Auth } from '../auth.ts'
 import type { AnyMiddleware, TypedRouter } from '../typed-router.ts'
+
 import { typedRouter } from '../typed-router.ts'
-import type { CentralDb } from '../services/central-db.ts'
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -26,19 +26,22 @@ declare global {
     }
   }
 }
-import { DEVICE_DOMAINS } from '../services/devices.ts'
 import type { SharingApi } from '../services/sharing.ts'
+
+import { DEVICE_DOMAINS } from '../services/devices.ts'
 import { createSharingRouter } from './sharing-routes.ts'
-import { createXiaomiHealthRouter } from "./xiaomi-health-routes.ts"
+import { createXiaomiHealthRouter } from './xiaomi-health-routes.ts'
 
 /**
  * The subset of CentralDb this router needs. Declared structurally so the router
  * compiles (and is tested) independently of how CentralDb composes its APIs.
  */
 export interface Stage2CentralDb {
-  rotate: (token: string, deviceId?: string | null) => Promise<
-    | { ok: true; token: string; username: string; deviceId: string | null }
-    | { ok: false; reason: string }
+  rotate: (
+    token: string,
+    deviceId?: string | null,
+  ) => Promise<
+    { ok: true; token: string; username: string; deviceId: string | null } | { ok: false; reason: string }
   >
   revoke: (token: string) => Promise<boolean>
   revokeAll: (username: string) => Promise<number>
@@ -86,7 +89,6 @@ export const registerStage2Routes = ({
   auth,
   authMiddleware,
   centralDb,
-  unauthorized,
   insertLocation,
   userExists,
 }: Stage2Deps): void => {
@@ -121,101 +123,128 @@ export const registerStage2Routes = ({
   })
 
   /** Revoke the caller's refresh token (logout on this device). */
-  router.post<Record<string, never>, Record<string, unknown>>('/auth/logout', authMiddleware, async (req, res, next) => {
-    try {
-      const { refresh_token: refreshToken } = req.body ?? {}
-      if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
-        next(badRequest('refresh_token is required'))
-        return
+  router.post<Record<string, never>, Record<string, unknown>>(
+    '/auth/logout',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        const { refresh_token: refreshToken } = req.body ?? {}
+        if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
+          next(badRequest('refresh_token is required'))
+          return
+        }
+        await centralDb.revoke(refreshToken)
+        res.json({ success: true })
+      } catch (err) {
+        next(err)
       }
-      await centralDb.revoke(refreshToken)
-      res.json({ success: true })
-    } catch (err) {
-      next(err)
-    }
-  })
+    },
+  )
 
   /** Revoke every refresh token for the caller (logout everywhere). */
-  router.post<Record<string, never>, Record<string, unknown>>('/auth/logout-all', authMiddleware, async (req, res, next) => {
-    try {
-      const revoked = await centralDb.revokeAll(req.user!)
-      res.json({ revoked, success: true })
-    } catch (err) {
-      next(err)
-    }
-  })
+  router.post<Record<string, never>, Record<string, unknown>>(
+    '/auth/logout-all',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        const revoked = await centralDb.revokeAll(req.user!)
+        res.json({ revoked, success: true })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
 
   /** Register (or refresh) this device. Idempotent on the device id. */
-  router.post<Record<string, never>, Record<string, unknown>>('/devices', authMiddleware, async (req, res, next) => {
-    try {
-      const { device_id: deviceId, label, platform } = req.body ?? {}
-      if (typeof deviceId !== 'string' || deviceId.length === 0) {
-        next(badRequest('device_id is required'))
-        return
+  router.post<Record<string, never>, Record<string, unknown>>(
+    '/devices',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        const { device_id: deviceId, label, platform } = req.body ?? {}
+        if (typeof deviceId !== 'string' || deviceId.length === 0) {
+          next(badRequest('device_id is required'))
+          return
+        }
+        const out = (await centralDb.registerDevice(req.user!, deviceId, {
+          label: typeof label === 'string' ? label : null,
+          platform: typeof platform === 'string' ? platform : null,
+        })) as { ok: boolean; reason?: string; device?: unknown }
+        if (!out.ok) {
+          res.status(403).json({ error: 'Device is revoked', success: false })
+          return
+        }
+        res.json({ device: out.device, success: true })
+      } catch (err) {
+        next(err)
       }
-      const out = (await centralDb.registerDevice(req.user!, deviceId, {
-        label: typeof label === 'string' ? label : null,
-        platform: typeof platform === 'string' ? platform : null,
-      })) as { ok: boolean; reason?: string; device?: unknown }
-      if (!out.ok) {
-        res.status(403).json({ error: 'Device is revoked', success: false })
-        return
-      }
-      res.json({ device: out.device, success: true })
-    } catch (err) {
-      next(err)
-    }
-  })
+    },
+  )
 
   /** List the caller's devices with their domain grants. */
-  router.get<Record<string, never>, Record<string, unknown>>('/devices', authMiddleware, async (req, res, next) => {
-    try {
-      res.json({ devices: await centralDb.listDevices(req.user!), success: true })
-    } catch (err) {
-      next(err)
-    }
-  })
+  router.get<Record<string, never>, Record<string, unknown>>(
+    '/devices',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        res.json({ devices: await centralDb.listDevices(req.user!), success: true })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
 
   /** Grant or revoke one data domain for one device. */
-  router.put<Record<string, string>, Record<string, unknown>>('/devices/:deviceId/grants/:domain', authMiddleware, async (req, res, next) => {
-    try {
-      const granted = req.body?.granted
-      if (typeof granted !== 'boolean') {
-        next(badRequest('granted must be a boolean'))
-        return
+  router.put<Record<string, string>, Record<string, unknown>>(
+    '/devices/:deviceId/grants/:domain',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        const granted = req.body?.granted
+        if (typeof granted !== 'boolean') {
+          next(badRequest('granted must be a boolean'))
+          return
+        }
+        const out = (await centralDb.setDeviceGrant(
+          req.user!,
+          String(req.params.deviceId),
+          String(req.params.domain),
+          granted,
+        )) as { ok: boolean; reason?: string; device?: unknown }
+        if (!out.ok) {
+          const status = out.reason === 'invalid_domain' ? 400 : out.reason === 'not_found' ? 404 : 403
+          res.status(status).json({ error: out.reason, success: false })
+          return
+        }
+        res.json({ device: out.device, success: true })
+      } catch (err) {
+        next(err)
       }
-      const out = (await centralDb.setDeviceGrant(
-        req.user!,
-        String(req.params.deviceId),
-        String(req.params.domain),
-        granted,
-      )) as { ok: boolean; reason?: string; device?: unknown }
-      if (!out.ok) {
-        const status = out.reason === 'invalid_domain' ? 400 : out.reason === 'not_found' ? 404 : 403
-        res.status(status).json({ error: out.reason, success: false })
-        return
-      }
-      res.json({ device: out.device, success: true })
-    } catch (err) {
-      next(err)
-    }
-  })
+    },
+  )
 
   /** Revoke a device: all its grants stop counting. */
-  router.delete<Record<string, string>, Record<string, unknown>>('/devices/:deviceId', authMiddleware, async (req, res, next) => {
-    try {
-      const revoked = await centralDb.revokeDevice(req.user!, String(req.params.deviceId))
-      res.json({ revoked, success: true })
-    } catch (err) {
-      next(err)
-    }
-  })
+  router.delete<Record<string, string>, Record<string, unknown>>(
+    '/devices/:deviceId',
+    authMiddleware,
+    async (req, res, next) => {
+      try {
+        const revoked = await centralDb.revokeDevice(req.user!, String(req.params.deviceId))
+        res.json({ revoked, success: true })
+      } catch (err) {
+        next(err)
+      }
+    },
+  )
 
   /** Which domains this API supports; the client builds its permission UI from this. */
-  router.get<Record<string, never>, Record<string, unknown>>('/devices/domains', authMiddleware, (_req, res) => {
-    res.json({ domains: DEVICE_DOMAINS, success: true })
-  })
-
+  router.get<Record<string, never>, Record<string, unknown>>(
+    '/devices/domains',
+    authMiddleware,
+    (_req, res) => {
+      res.json({ domains: DEVICE_DOMAINS, success: true })
+    },
+  )
 
   /**
    * Bearer-authenticated location write for the 拾序 client.
@@ -234,6 +263,7 @@ export const registerStage2Routes = ({
   router.post<Record<string, never>, Record<string, unknown>>(
     '/ownTracks/bearer',
     authMiddleware,
+    // oxlint-disable-next-line eslint/complexity -- flat validation branches keep the route readable
     async (req, res, next) => {
       if (!insertLocation) {
         next(Object.assign(new Error('location write is not configured'), { status: 503 }))
@@ -296,6 +326,12 @@ export const registerStage2Routes = ({
   )
 
   httpd.use(router as unknown as Express)
-  httpd.use(createSharingRouter({ authMiddleware, sharing: centralDb as unknown as SharingApi, userExists }) as unknown as Express)
+  httpd.use(
+    createSharingRouter({
+      authMiddleware,
+      sharing: centralDb as unknown as SharingApi,
+      userExists,
+    }) as unknown as Express,
+  )
   httpd.use(createXiaomiHealthRouter({ authMiddleware }) as unknown as Express)
 }

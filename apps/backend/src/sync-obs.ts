@@ -30,6 +30,7 @@ export interface SyncObsEntry {
 }
 
 export function logSyncObs(entry: SyncObsEntry): void {
+  // oxlint-disable-next-line no-console -- structured sync observation line on stdout
   console.log(
     JSON.stringify({
       tag: 'sync_obs',

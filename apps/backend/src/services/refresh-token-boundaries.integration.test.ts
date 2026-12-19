@@ -32,7 +32,10 @@ describe('Refresh token boundaries', () => {
     await client.query(CREATE_REFRESH_TOKENS_TABLE)
     for (const stmt of CREATE_REFRESH_TOKENS_INDEXES) await client.query(stmt)
     pool = createRolePool({ connectionString: getTestConnectionUri(), max: 8 })
-    api = createRefreshTokenApi(async () => pool, (fn) => withTransaction(pool, fn))
+    api = createRefreshTokenApi(
+      async () => pool,
+      (fn) => withTransaction(pool, fn),
+    )
   }, CONTAINER_TIMEOUT)
 
   afterAll(async () => {
@@ -52,9 +55,7 @@ describe('Refresh token boundaries', () => {
     const winners = results.filter((r) => r.status === 'fulfilled' && r.value.ok)
     expect(winners).toHaveLength(1)
 
-    const { rows } = await client.query(
-      'SELECT count(*)::int AS n FROM refresh_tokens WHERE used_at IS NULL',
-    )
+    const { rows } = await client.query('SELECT count(*)::int AS n FROM refresh_tokens WHERE used_at IS NULL')
     // Exactly one live token survives: the one the winner minted.
     expect(rows[0].n).toBe(1)
   })
@@ -77,7 +78,7 @@ describe('Refresh token boundaries', () => {
     expect(tabletAfter.ok).toBe(true)
   })
 
-  test('logout-everywhere kills all of one user\'s sessions and nobody else\'s', async () => {
+  test("logout-everywhere kills all of one user's sessions and nobody else's", async () => {
     await api.issueRefresh('alice', 'phone')
     await api.issueRefresh('alice', 'tablet')
     await api.issueRefresh('alice', 'laptop')

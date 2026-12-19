@@ -1,4 +1,3 @@
-import { logSyncObs, resolveReqId } from './sync-obs.ts'
 import type { ParamsDictionary } from 'express-serve-static-core'
 
 import {
@@ -99,6 +98,7 @@ import type { SyncStatus } from './services/sync-status.ts'
 
 import { maxOf, minOf } from './services/numeric-extremes.ts'
 import { serializeSyncStatus } from './services/sync-status.ts'
+import { logSyncObs, resolveReqId } from './sync-obs.ts'
 import { type AnyMiddleware, type TypedRouter, typedRouter } from './typed-router.ts'
 import { validateBody, validateQuery } from './validation.ts'
 

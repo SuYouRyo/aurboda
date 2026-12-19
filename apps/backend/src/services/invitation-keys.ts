@@ -129,10 +129,9 @@ export const createInvitationKeyApi = (
 
   const listInvitationKeys: InvitationKeyApi['listInvitationKeys'] = async (limit = 100) => {
     const client = await getClient()
-    const { rows } = await client.query(
-      'SELECT * FROM invitation_keys ORDER BY created_at DESC LIMIT $1',
-      [limit],
-    )
+    const { rows } = await client.query('SELECT * FROM invitation_keys ORDER BY created_at DESC LIMIT $1', [
+      limit,
+    ])
     return rows.map(toRow)
   }
 

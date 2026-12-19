@@ -241,17 +241,15 @@ describe('locations router derived stays', () => {
   })
 
   test('POST /derived-stays upserts a valid stay and serializes dates', async () => {
-    const res = await supertest(buildApp())
-      .post('/locations/derived-stays')
-      .send({
-        algorithm_version: 'stay-v1',
-        client_id: 12,
-        end_time: '2026-12-17T03:30:00.000Z',
-        latitude: 26.647,
-        longitude: 106.63,
-        place_kind: 'UNKNOWN',
-        start_time: '2026-12-17T03:00:00.000Z',
-      })
+    const res = await supertest(buildApp()).post('/locations/derived-stays').send({
+      algorithm_version: 'stay-v1',
+      client_id: 12,
+      end_time: '2026-12-17T03:30:00.000Z',
+      latitude: 26.647,
+      longitude: 106.63,
+      place_kind: 'UNKNOWN',
+      start_time: '2026-12-17T03:00:00.000Z',
+    })
 
     expect(res.status).toBe(200)
     expect(res.body.data.start_time).toBe('2026-12-17T03:00:00.000Z')

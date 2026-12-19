@@ -10,8 +10,9 @@
 
 import type { CentralDb } from './central-db.ts'
 import type { InvitationKeyApi } from './invitation-keys.ts'
-import { isStatefulKey } from './invitation-keys.ts'
 import type { InvitationAuth } from './invitation.ts'
+
+import { isStatefulKey } from './invitation-keys.ts'
 
 export interface EnforcedInvitationDeps {
   centralDb: Pick<CentralDb, 'getSignupMode'>
@@ -19,7 +20,9 @@ export interface EnforcedInvitationDeps {
   invitationKeys?: Pick<InvitationKeyApi, 'checkInvitationKey' | 'consumeInvitationKey'>
 }
 
-export type GateResult = { ok: true; consume?: (username: string) => Promise<void> } | { ok: false; reason: string }
+export type GateResult =
+  | { ok: true; consume?: (username: string) => Promise<void> }
+  | { ok: false; reason: string }
 
 const reasonText: Record<string, string> = {
   expired: 'Invitation has expired',

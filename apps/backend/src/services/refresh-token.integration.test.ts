@@ -69,10 +69,9 @@ describe('Refresh tokens integration', () => {
     expect(out.username).toBe('alice')
     expect(out.token).not.toBe(first.token)
 
-    const { rows } = await client.query(
-      'SELECT used_at FROM refresh_tokens WHERE token_hash = $1',
-      [hashToken(first.token)],
-    )
+    const { rows } = await client.query('SELECT used_at FROM refresh_tokens WHERE token_hash = $1', [
+      hashToken(first.token),
+    ])
     expect(rows[0].used_at).not.toBeNull()
   })
 
@@ -99,7 +98,7 @@ describe('Refresh tokens integration', () => {
 
   test('expired token is refused', async () => {
     const { token } = await api.issueRefresh('alice')
-    await client.query('UPDATE refresh_tokens SET expires_at = NOW() - INTERVAL \'1 hour\'')
+    await client.query("UPDATE refresh_tokens SET expires_at = NOW() - INTERVAL '1 hour'")
     const out = await api.rotate(token)
     expect(out.ok).toBe(false)
     if (out.ok) return

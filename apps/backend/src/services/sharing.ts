@@ -181,7 +181,9 @@ export const isValidHistoryDays = (days: unknown): days is number =>
 
 const toDomains = (value: unknown): ShareDomain[] => {
   if (!Array.isArray(value)) return []
-  return value.filter((d): d is ShareDomain => typeof d === 'string' && (SHARE_DOMAINS as readonly string[]).includes(d))
+  return value.filter(
+    (d): d is ShareDomain => typeof d === 'string' && (SHARE_DOMAINS as readonly string[]).includes(d),
+  )
 }
 
 const mapInvitation = (row: Record<string, unknown>): ShareInvitation => ({
@@ -276,10 +278,7 @@ export const createSharingApi = (
 
   const respondInvitation: SharingApi['respondInvitation'] = async (id, username, action) =>
     withTransaction(async (tx) => {
-      const { rows } = await tx.query(
-        `${INVITATION_SELECT} WHERE id = $1 FOR UPDATE`,
-        [id],
-      )
+      const { rows } = await tx.query(`${INVITATION_SELECT} WHERE id = $1 FOR UPDATE`, [id])
       if (rows.length === 0) return { ok: false, reason: 'not_found' }
       const invitation = mapInvitation(rows[0])
       if (invitation.to_username !== username) return { ok: false, reason: 'forbidden' }
@@ -439,10 +438,9 @@ export const createSharingApi = (
     const event = mapEvent(found[0])
     if (event.grantee !== username) return { ok: false, reason: 'forbidden' }
     if (event.read_at) return { ok: true, value: event }
-    const { rows } = await client.query(
-      'UPDATE share_events SET read_at = NOW() WHERE id = $1 RETURNING *',
-      [id],
-    )
+    const { rows } = await client.query('UPDATE share_events SET read_at = NOW() WHERE id = $1 RETURNING *', [
+      id,
+    ])
     return { ok: true, value: mapEvent(rows[0]) }
   }
 

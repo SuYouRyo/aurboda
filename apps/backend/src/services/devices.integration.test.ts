@@ -118,7 +118,7 @@ describe('Devices integration', () => {
     expect(regrant.reason).toBe('revoked')
   })
 
-  test('revoking one device leaves the user\'s other devices alone', async () => {
+  test("revoking one device leaves the user's other devices alone", async () => {
     await api.registerDevice('alice', 'phone')
     await api.registerDevice('alice', 'tablet')
     await api.setDeviceGrant('alice', 'phone', 'location', true)
@@ -136,7 +136,7 @@ describe('Devices integration', () => {
     expect(await api.revokeDevice('alice', 'dev-1')).toBe(false)
   })
 
-  test('list returns only the user\'s devices with their grants', async () => {
+  test("list returns only the user's devices with their grants", async () => {
     await api.registerDevice('alice', 'a1')
     await api.registerDevice('alice', 'a2')
     await api.registerDevice('bob', 'b1')

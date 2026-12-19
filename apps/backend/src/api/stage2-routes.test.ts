@@ -5,7 +5,7 @@ import supertest from 'supertest'
 import { describe, expect, test } from 'vitest'
 
 import { createAuth } from '../auth.ts'
-import { registerStage2Routes } from './stage2-routes.ts'
+import { registerStage2Routes, type Stage2LocationInput } from './stage2-routes.ts'
 
 const SECRET = 'a'.repeat(32)
 
@@ -33,7 +33,11 @@ const makeDb = () => {
         .filter(([k]) => k.startsWith(`${username}\u0000`))
         .map(([, d]) => ({
           device_id: d.deviceId,
-          grants: { app_usage: d.grants.has('app_usage'), health: d.grants.has('health'), location: d.grants.has('location') },
+          grants: {
+            app_usage: d.grants.has('app_usage'),
+            health: d.grants.has('health'),
+            location: d.grants.has('location'),
+          },
           label: null,
           platform: null,
           revoked_at: d.revoked ? new Date() : null,
@@ -46,7 +50,11 @@ const makeDb = () => {
       return {
         device: {
           device_id: deviceId,
-          grants: { app_usage: d.grants.has('app_usage'), health: d.grants.has('health'), location: d.grants.has('location') },
+          grants: {
+            app_usage: d.grants.has('app_usage'),
+            health: d.grants.has('health'),
+            location: d.grants.has('location'),
+          },
           label: null,
           platform: null,
           revoked_at: null,
@@ -62,7 +70,12 @@ const makeDb = () => {
     },
     revokeAll: async (username: string) => {
       let n = 0
-      for (const [, t] of tokens) if (t.username === username && !t.revoked) { t.revoked = true; n++ }
+      for (const [, t] of tokens) {
+        if (t.username === username && !t.revoked) {
+          t.revoked = true
+          n++
+        }
+      }
       return n
     },
     revoke: async (t: string) => {
@@ -98,7 +111,7 @@ const makeDb = () => {
 
 const buildApp = (
   db: ReturnType<typeof makeDb>,
-  insertLocation?: (user: string, location: unknown) => Promise<void>,
+  insertLocation?: (user: string, location: Stage2LocationInput) => Promise<void>,
 ) => {
   const auth = createAuth(SECRET)
   const authMiddleware: RequestHandler = (req, _res, next) => {
@@ -124,9 +137,16 @@ const buildApp = (
     insertLocation: insertLocation as never,
     unauthorized: Object.assign(new Error('unauthorized'), { status: 401 }),
   })
-  app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    res.status(err.status ?? 500).json({ error: err.message, success: false })
-  })
+  app.use(
+    (
+      err: Error & { status?: number },
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      res.status(err.status ?? 500).json({ error: err.message, success: false })
+    },
+  )
   return { app, auth }
 }
 
@@ -235,7 +255,7 @@ describe('Stage 2 routes', () => {
     expect(res.status).toBe(400)
   })
 
-  test('GET /devices lists only the caller\'s devices', async () => {
+  test("GET /devices lists only the caller's devices", async () => {
     const db = makeDb()
     const { app, auth } = buildApp(db)
     const alice = auth.createToken('alice')
@@ -261,7 +281,9 @@ describe('Stage 2 routes', () => {
   test('GET /devices/domains lists the supported domains', async () => {
     const db = makeDb()
     const { app, auth } = buildApp(db)
-    const res = await supertest(app).get('/devices/domains').set('Authorization', `Bearer ${auth.createToken('alice')}`)
+    const res = await supertest(app)
+      .get('/devices/domains')
+      .set('Authorization', `Bearer ${auth.createToken('alice')}`)
     expect(res.status).toBe(200)
     expect(res.body.domains).toEqual(['health', 'location', 'app_usage'])
   })
@@ -272,7 +294,10 @@ describe('Stage 2 routes', () => {
     const bearer = auth.createToken('alice')
     await db.issueRefresh('alice')
     await db.issueRefresh('alice')
-    const res = await supertest(app).post('/auth/logout-all').set('Authorization', `Bearer ${bearer}`).send({})
+    const res = await supertest(app)
+      .post('/auth/logout-all')
+      .set('Authorization', `Bearer ${bearer}`)
+      .send({})
     expect(res.status).toBe(200)
     expect(res.body.revoked).toBe(2)
   })
@@ -293,7 +318,7 @@ describe('POST /ownTracks/bearer (Bearer location write)', () => {
 
   test('accepts a valid token and writes for the token owner (200)', async () => {
     const db = makeDb()
-    const calls: { user: string; location: any }[] = []
+    const calls: { user: string; location: Stage2LocationInput }[] = []
     const { app, auth } = buildApp(db, async (user, location) => {
       calls.push({ location, user })
     })
@@ -345,7 +370,7 @@ describe('POST /ownTracks/bearer (Bearer location write)', () => {
   test('a repeated (source, time) is handed to the same writer, which is idempotent by unique key', async () => {
     const db = makeDb()
     const seen: string[] = []
-    const { app, auth } = buildApp(db, async (_u, l: any) => {
+    const { app, auth } = buildApp(db, async (_u, l: Stage2LocationInput) => {
       seen.push(`${l.source}|${l.time.toISOString()}`)
     })
     const token = auth.createToken('alice')

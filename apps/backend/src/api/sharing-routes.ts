@@ -7,8 +7,14 @@
  * invitations, or change grants they own.
  */
 
+import type {
+  ShareEvent,
+  ShareGrant,
+  ShareInvitation,
+  SharingApi,
+  SharingOutcome,
+} from '../services/sharing.ts'
 import type { AnyMiddleware, TypedRouter } from '../typed-router.ts'
-import type { ShareEvent, ShareGrant, ShareInvitation, SharingApi, SharingOutcome } from '../services/sharing.ts'
 
 import { query } from '../db/connection.ts'
 import { isValidUsername } from '../services/account-signup.ts'
@@ -100,7 +106,9 @@ const parseInvitationInput = (
 
 const parseEventInput = (
   body: Record<string, unknown>,
-): { ok: true; toUsername: string; title: string; eventBody: string | null } | { ok: false; error: string } => {
+):
+  | { ok: true; toUsername: string; title: string; eventBody: string | null }
+  | { ok: false; error: string } => {
   const toUsername = typeof body.to_username === 'string' ? body.to_username.trim() : ''
   const title = typeof body.title === 'string' ? body.title.trim() : ''
   if (!isValidUsername(toUsername)) return { error: 'to_username must be a valid username', ok: false }
@@ -115,22 +123,30 @@ const parseEventInput = (
   return { eventBody, ok: true, title, toUsername }
 }
 
-const unavailable = (
-  res: { status: (n: number) => { json: (b: Record<string, unknown>) => unknown } },
-): void => {
+const unavailable = (res: {
+  status: (n: number) => { json: (b: Record<string, unknown>) => unknown }
+}): void => {
   res.status(503).json({ error: 'sharing is not configured', success: false })
 }
 
-export const createSharingRouter = ({ authMiddleware, sharing, userExists }: SharingRouteDeps): TypedRouter => {
+export const createSharingRouter = ({
+  authMiddleware,
+  sharing,
+  userExists,
+}: SharingRouteDeps): TypedRouter => {
   const router = typedRouter()
 
-  router.get<Record<string, never>, Record<string, unknown>>('/sharing/domains', authMiddleware, (_req, res) => {
-    res.json({
-      default_history_days: DEFAULT_HISTORY_DAYS,
-      domains: SHARE_DOMAINS.map((id) => ({ id, label: SHARE_DOMAIN_LABELS[id] })),
-      success: true,
-    })
-  })
+  router.get<Record<string, never>, Record<string, unknown>>(
+    '/sharing/domains',
+    authMiddleware,
+    (_req, res) => {
+      res.json({
+        default_history_days: DEFAULT_HISTORY_DAYS,
+        domains: SHARE_DOMAINS.map((id) => ({ id, label: SHARE_DOMAIN_LABELS[id] })),
+        success: true,
+      })
+    },
+  )
 
   router.get<Record<string, never>, Record<string, unknown>>(
     '/sharing/invitations',
@@ -329,7 +345,12 @@ export const createSharingRouter = ({ authMiddleware, sharing, userExists }: Sha
           res.status(400).json({ error: input.error, success: false })
           return
         }
-        const outcome = await sharing.createEvent(req.user ?? '', input.toUsername, input.title, input.eventBody)
+        const outcome = await sharing.createEvent(
+          req.user ?? '',
+          input.toUsername,
+          input.title,
+          input.eventBody,
+        )
         if (!outcome.ok) {
           res.status(failureStatus(outcome)).json({
             error: outcome.reason === 'forbidden' ? 'no active events grant for this user' : outcome.reason,
@@ -370,6 +391,7 @@ export const createSharingRouter = ({ authMiddleware, sharing, userExists }: Sha
   router.get<Record<string, string>, Record<string, unknown>>(
     '/sharing/summary/:owner',
     authMiddleware,
+    // oxlint-disable-next-line eslint/complexity -- route dispatches sharing domains with explicit validation
     async (req, res, next) => {
       if (!sharing) return unavailable(res)
       try {
